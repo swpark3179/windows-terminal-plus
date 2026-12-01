@@ -3,8 +3,8 @@ import { useStore } from '../state/store';
 import { useExitMotion } from '../lib/motion';
 
 /**
- * 저장 · 버리고 진행 · 취소 3지선다.
- * 창을 닫거나 앱을 끝낼 때 저장하지 않은 편집이 있으면 여기서 한 번 잡는다.
+ * 저장 · 버리고 진행 · 취소 3지선다, 또는 진행 · 취소 2지선다.
+ * 창을 닫거나 앱을 끝낼 때 저장하지 않은 편집이 있으면, 실행 중인 세션을 지울 때 여기서 한 번 잡는다.
  */
 export function ConfirmDialog() {
   const request = useStore((s) => s.confirm);
@@ -39,7 +39,11 @@ export function ConfirmDialog() {
 
   return (
     <div className="scrim scrim--confirm" ref={exitRef}>
-      <div className="card confirm" role="alertdialog" aria-modal="true">
+      <div
+        className={`card confirm${request.danger ? ' confirm--danger' : ''}`}
+        role="alertdialog"
+        aria-modal="true"
+      >
         <div className="confirm__body">
           <div className="confirm__mark">●</div>
           <div>
@@ -50,14 +54,19 @@ export function ConfirmDialog() {
         </div>
 
         <div className="confirm__foot">
-          <button className="ghost-btn confirm__discard" onClick={run(request.onDiscard)}>
-            {request.discardLabel}
-          </button>
+          {request.discardLabel && request.onDiscard && (
+            <button className="ghost-btn confirm__discard" onClick={run(request.onDiscard)}>
+              {request.discardLabel}
+            </button>
+          )}
           <div className="spacer" />
           <button className="ghost-btn" ref={cancelRef} onClick={() => setConfirm(null)}>
             취소
           </button>
-          <button className="primary-btn" onClick={run(request.onSave)}>
+          <button
+            className={`primary-btn${request.danger ? ' primary-btn--danger' : ''}`}
+            onClick={run(request.onSave)}
+          >
             {request.saveLabel}
           </button>
         </div>

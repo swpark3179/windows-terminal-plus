@@ -172,7 +172,7 @@ button:not(:disabled):active {
   filter: brightness(0.94);
 }
 
-:is(.empty-btn, .primary-btn, .ghost-btn, .edit-btn, .edit-toggle, .edit-bar__done):not(
+:is(.empty-btn, .primary-btn, .ghost-btn, .edit-btn, .title-btn, .edit-bar__done):not(
     :disabled
   ):active {
   transform: translateY(1px);
@@ -218,12 +218,6 @@ button:not(:disabled):active {
   overflow: hidden;
 }
 
-.body-row {
-  flex: 1;
-  display: flex;
-  min-height: 0;
-}
-
 .main {
   flex: 1;
   display: flex;
@@ -266,19 +260,105 @@ button:not(:disabled):active {
   letter-spacing: 0.03em;
 }
 
-.titlebar__tag {
-  font-size: 10.5px;
-  color: var(--muted-2);
+/* 지금 세션 — 누르면 세션 목록. 탭 줄을 숨겼을 때 세션을 오가는 길이다. */
+.titlebar__crumb {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 440px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  font-size: 11px;
 }
 
-.titlebar__crumb {
-  font-size: 10.5px;
-  color: var(--muted);
-  font-family: var(--mono);
+.titlebar__crumb:hover {
+  background: var(--hover-soft);
+  border-color: var(--line);
+}
+
+.titlebar__crumb-dot {
+  flex: 0 0 7px;
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+}
+
+.titlebar__crumb-name {
+  flex: 0 0 auto;
+  max-width: 220px;
+  font-weight: 700;
+  color: var(--ink);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 340px;
+}
+
+.titlebar__crumb-meta {
+  flex: 0 1 auto;
+  min-width: 0;
+  font-size: 10.5px;
+  font-family: var(--mono);
+  color: var(--muted-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.titlebar__crumb-caret {
+  flex: 0 0 auto;
+  font-size: 9px;
+  color: var(--faint);
+}
+
+/* 세션 조작 — 예전 세션 헤더 줄에서 옮겨 왔다. 전체화면에서도 그대로 남는다. */
+.titlebar__actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.title-btn {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 23px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--ink);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.title-btn:hover {
+  background: var(--bg);
+  border-color: #c6c1b2;
+}
+
+.title-btn--on {
+  border-color: var(--accent);
+  background: var(--accent-bg);
+  color: var(--accent-deep);
+}
+
+.title-btn--on:hover {
+  background: var(--accent-bg);
+  border-color: var(--accent-deep);
+}
+
+.title-btn--square {
+  width: 23px;
+  padding: 0;
+  justify-content: center;
+  color: var(--muted);
+}
+
+.title-btn__icon {
+  font-size: 11px;
 }
 
 .palette-hint {
@@ -328,82 +408,25 @@ button:not(:disabled):active {
   color: #fff;
 }
 
-/* ── 사이드바 ───────────────────────────────────────── */
-
-.sidebar {
-  flex: 0 0 236px;
-  display: flex;
-  flex-direction: column;
-  background: var(--chrome);
-  border-right: 1px solid var(--line-strong);
-  min-height: 0;
+/* 좁은 창 — 글자는 걷고 아이콘만 남긴다 (툴팁·aria-label 이 이름을 대신한다). */
+@media (max-width: 960px) {
+  .title-btn__label,
+  .titlebar__crumb-meta {
+    display: none;
+  }
+  .title-btn {
+    padding: 0 7px;
+  }
 }
 
-.sidebar__head {
-  flex: 0 0 32px;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 0 6px 0 11px;
-  border-bottom: 1px solid var(--line-soft);
-}
-
-.sidebar__label {
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.09em;
-  color: var(--muted-2);
-}
-
-.sidebar__count {
-  font-size: 9.5px;
-  color: var(--muted);
-  background: var(--hover);
-  border-radius: 9px;
-  padding: 1px 6px;
-}
-
-.icon-btn {
-  width: 22px;
-  height: 22px;
-  display: grid;
-  place-items: center;
-  border-radius: 5px;
-  color: var(--muted-2);
-  cursor: pointer;
-  font-size: 12px;
-}
-
-.icon-btn:hover {
-  background: var(--hover);
-  color: var(--ink);
-}
-
-.icon-btn--accent:hover {
-  color: var(--accent);
-}
-
-.sidebar__search {
-  padding: 7px 9px 5px;
-}
-
-.sidebar__search input {
-  width: 100%;
-  height: 25px;
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  color: var(--ink);
-  font-size: 11.5px;
-  padding: 0 8px;
-  outline: none;
-  transition:
-    border-color var(--dur-1) ease,
-    box-shadow var(--dur-1) ease;
+@media (max-width: 720px) {
+  .palette-hint,
+  .titlebar__name {
+    display: none;
+  }
 }
 
 /* `outline: none` 만 있던 입력칸들 — 어디에 입력하고 있는지 보이게. */
-.sidebar__search input:focus,
 .field input:focus,
 .field select:focus,
 .env-row input:focus {
@@ -411,11 +434,239 @@ button:not(:disabled):active {
   box-shadow: 0 0 0 2px var(--accent-glow);
 }
 
-.sidebar__list {
+/* ── 세션 탭 줄 ─────────────────────────────────────── */
+
+.tabs {
+  flex: 0 0 31px;
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  padding: 0 6px 0 8px;
+  background: var(--chrome);
+  border-bottom: 1px solid var(--line-strong);
+  min-width: 0;
+}
+
+.tabs__list {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  min-width: 0;
+  height: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+.tabs__list::-webkit-scrollbar {
+  display: none;
+}
+
+.tab {
+  position: relative;
+  /* 폭을 정해 두어야 탭 줄이 그만큼을 제 크기로 잡는다 — 넘치면 모두 같이 줄어든다. */
+  flex: 0 1 auto;
+  width: 176px;
+  min-width: 92px;
+  height: 26px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 6px 0 10px;
+  margin-bottom: -1px;
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: 7px 7px 0 0;
+  color: var(--ink-3);
+  font-size: 11.5px;
+  cursor: default;
+  user-select: none;
+  transition:
+    background-color var(--dur-1) ease,
+    color var(--dur-1) ease;
+}
+
+.tab:hover {
+  background: var(--hover-soft);
+}
+
+/* 고른 탭은 아래 판과 이어 붙는다 — 이 세션이 그 아래 배치의 주인이라는 것이 보이게. */
+.tab--active {
+  background: var(--grid-bg);
+  border-color: var(--line-strong);
+  color: var(--ink);
+  z-index: 1;
+}
+
+.tab--active:hover {
+  background: var(--grid-bg);
+}
+
+.tab:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.tab--dragging {
+  opacity: 0.6;
+  background: var(--accent-bg);
+}
+
+.tabs--dragging,
+.tabs--dragging .tab {
+  cursor: grabbing;
+}
+
+.tab__dot {
+  flex: 0 0 6px;
+  width: 6px;
+  height: 6px;
+  border-radius: 2px;
+}
+
+.tab__name {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 500;
+}
+
+.tab__rename {
+  flex: 1;
+  min-width: 0;
+  height: 20px;
+  border: 1px solid var(--accent);
+  border-radius: 4px;
+  box-shadow: 0 0 0 2px var(--accent-glow);
+  background: var(--panel);
+  font-size: 11.5px;
+  padding: 0 5px;
+  outline: none;
+}
+
+/* 보지 않는 동안 벨 · 알림이 왔다. */
+.tab__alert {
+  flex: 0 0 7px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-glow);
+  animation: alert-in var(--dur-3) var(--ease-out);
+}
+
+@keyframes alert-in {
+  from {
+    transform: scale(0);
+  }
+}
+
+.tab__close {
+  flex: 0 0 auto;
+  width: 17px;
+  height: 17px;
+  display: grid;
+  place-items: center;
+  border-radius: 4px;
+  font-size: 9px;
+  color: var(--muted-2);
+  opacity: 0;
+}
+
+.tab:hover .tab__close,
+.tab--active .tab__close,
+.tab__close:focus-visible {
+  opacity: 1;
+}
+
+.tab__close:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.tabs__btn {
+  flex: 0 0 auto;
+  align-self: center;
+  width: 23px;
+  height: 23px;
+  display: grid;
+  place-items: center;
+  border-radius: 5px;
+  color: var(--muted-2);
+  font-size: 12px;
+}
+
+.tabs__btn:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.tabs__btn--accent {
+  color: var(--accent);
+  font-size: 13px;
+}
+
+.tabs__btn--accent:hover {
+  background: var(--accent-bg);
+  color: var(--accent-deep);
+}
+
+/* ── 세션 목록 드롭다운 ─────────────────────────────── */
+
+.session-list {
+  position: fixed;
+  z-index: 65;
+  width: 300px;
+  max-height: min(420px, 70vh);
+  display: flex;
+  flex-direction: column;
+  background: var(--chrome);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  box-shadow: 0 12px 30px #1f1e1d26;
+  overflow: hidden;
+  transform-origin: top center;
+  animation: menu-in 110ms var(--ease-out);
+}
+
+.session-list[data-exit] {
+  animation: fade-out var(--dur-1) var(--ease-in) forwards;
+}
+
+.session-list__search {
+  padding: 7px 8px 5px;
+}
+
+.session-list__search input {
+  width: 100%;
+  height: 26px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--ink);
+  font-size: 11.5px;
+  padding: 0 8px;
+  outline: none;
+}
+
+.session-list__search input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-glow);
+}
+
+.session-list__rows {
   flex: 1;
   overflow-y: auto;
-  padding: 1px 7px 8px;
+  padding: 1px 6px 7px;
   min-height: 0;
+}
+
+.session-list__empty {
+  padding: 10px 8px;
+  font-size: 11px;
+  color: var(--faint);
 }
 
 .session-row {
@@ -432,7 +683,7 @@ button:not(:disabled):active {
   text-align: left;
 }
 
-.session-row:hover {
+.session-row--pick {
   background: var(--hover-soft);
 }
 
@@ -451,6 +702,8 @@ button:not(:disabled):active {
 .session-row__body {
   flex: 1;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 .session-row__name {
@@ -476,6 +729,7 @@ button:not(:disabled):active {
 }
 
 .ai-badge {
+  flex: 0 0 auto;
   font-size: 8.5px;
   letter-spacing: 0.06em;
   color: #7a5cc0;
@@ -483,150 +737,7 @@ button:not(:disabled):active {
   background: #f2eefb;
   border-radius: 4px;
   padding: 0 4px;
-}
-
-.sidebar__foot {
-  flex: 0 0 auto;
-  border-top: 1px solid var(--line-soft);
-  padding: 7px 11px;
-  font-size: 10px;
-  color: var(--muted-2);
-  line-height: 1.7;
-}
-
-.sidebar__foot-dim {
-  color: var(--faint);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.rail {
-  flex: 0 0 40px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 7px;
-  padding: 7px 0;
-  background: var(--chrome);
-  border-right: 1px solid var(--line-strong);
-}
-
-.rail__btn {
-  width: 26px;
-  height: 26px;
-  display: grid;
-  place-items: center;
-  border-radius: 6px;
-  color: var(--muted-2);
-  cursor: pointer;
-  font-size: 11px;
-  background: transparent;
-  border: 1px solid transparent;
-}
-
-.rail__btn:hover {
-  background: var(--hover);
-  color: var(--ink);
-}
-
-.rail__btn--active {
-  background: var(--panel);
-  border-color: var(--line);
-}
-
-/* 레일에서 유일한 "만들기" 동작 — 펼친 머리글의 ＋ 와 같은 강조를 준다. */
-.rail__btn--accent {
-  color: var(--accent);
-  font-size: 13px;
-}
-
-.rail__btn--accent:hover {
-  background: var(--accent-bg);
-  border-color: var(--accent-line);
-  color: var(--accent-deep);
-}
-
-.rail__sep {
-  width: 18px;
-  height: 1px;
-  background: var(--line);
-}
-
-/* ── 세션 헤더 ──────────────────────────────────────── */
-
-.session-head {
-  flex: 0 0 36px;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 0 9px;
-  background: var(--field);
-  border-bottom: 1px solid var(--line-strong);
-}
-
-.session-head__name {
-  font-size: 12.5px;
-  font-weight: 700;
-  white-space: nowrap;
-}
-
-.session-head__cwd {
-  font-size: 10.5px;
-  color: var(--muted-2);
-  font-family: var(--mono);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: 240px;
-}
-
-.edit-toggle {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  height: 24px;
-  padding: 0 10px;
-  border-radius: 6px;
-  border: 1px solid var(--line);
-  background: var(--panel);
-  color: var(--ink);
-  font-size: 11px;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.edit-toggle:hover {
-  background: var(--chrome);
-}
-
-.edit-toggle--on {
-  border-color: var(--accent);
-  background: var(--accent-bg);
-  color: var(--accent-deep);
-}
-
-.edit-toggle--on:hover {
-  background: var(--accent-bg);
-  border-color: var(--accent-deep);
-}
-
-.gear-btn {
-  width: 24px;
-  height: 24px;
-  display: grid;
-  place-items: center;
-  border-radius: 6px;
-  border: 1px solid var(--line);
-  background: var(--panel);
-  color: var(--muted);
-  cursor: pointer;
-  font-size: 11px;
-}
-
-.gear-btn:hover {
-  background: var(--chrome);
-  color: var(--ink);
+  line-height: 14px;
 }
 
 /* ── 편집 툴바 ──────────────────────────────────────── */
@@ -828,6 +939,24 @@ button:not(:disabled):active {
   border-bottom-color: var(--term-head-line);
 }
 
+/* 제목줄 폭에 맞춰 덜 중요한 것부터 걷는다 — 좁은 창에서도 제목(폴더)이 남게. 배율은 Ctrl+휠·Ctrl+± 로도 된다. */
+.pane__head {
+  container-type: inline-size;
+}
+
+@container (max-width: 340px) {
+  .pane__head .zoom {
+    display: none;
+  }
+}
+
+@container (max-width: 240px) {
+  .pane__head .pane__kind,
+  .pane__head .md-toggle {
+    display: none;
+  }
+}
+
 /*
  * 평소 모드에서 **고른 창.** 저장·확대·전체화면·분할이 이 창에 작동하는데 지금까지는 표시가 없었다.
  * 창이 둘 이상일 때만 — 하나뿐이면 고를 것이 없다. 편집 모드의 `pane--marked` 보다 한 단계 약하게.
@@ -852,19 +981,154 @@ button:not(:disabled):active {
   border: 1px solid;
 }
 
+/*
+ * 제목 — 주 제목(폴더 또는 글)과 흐린 보조 문구. 좁아지면 보조 문구 → 폴더 앞부분 → 마지막 폴더
+ * 순으로 줄어든다. 마지막 폴더가 어디인지가 가장 늦게까지 남는다.
+ *
+ * 늦게 줄어야 하는 쪽은 `flex-shrink` 를 작게 주는 것이 아니라 **0 으로 두고 `max-width: 100%`** 로
+ * 막는다 — 작게만 주면 0.2px 쯤 함께 줄어 넉넉한 자리에서도 말줄임표가 붙는다.
+ */
 .pane__title {
-  font-size: 11px;
-  font-weight: 500;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
   min-width: 0;
   flex: 1;
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
   color: var(--ink-2);
 }
 
 .pane__head--dark .pane__title {
   color: var(--term-title);
+}
+
+.pane__title-main {
+  flex: 0 0 auto;
+  max-width: 100%;
+  min-width: 0;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pane__title-main--path {
+  display: flex;
+  font-family: var(--mono);
+  font-size: 10.5px;
+}
+
+.pane__title-main--custom {
+  font-weight: 700;
+}
+
+/*
+ * 폴더 앞부분은 **앞에서부터** 자른다(`…\work\`) — 마지막 폴더 가까운 쪽이 더 많은 것을 말한다.
+ * 방향만 오른쪽에서 왼쪽으로 두고 경로 자체는 `<bdi>` 로 감싸 글자 순서를 지킨다.
+ */
+.pane__parent {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  direction: rtl;
+  text-align: left;
+  opacity: 0.6;
+  font-weight: 400;
+}
+
+.pane__parent > bdi {
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+.pane__leaf {
+  flex: 0 0 auto;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 700;
+}
+
+.pane__sub {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 10px;
+  color: var(--muted-2);
+}
+
+.pane__head--dark .pane__sub {
+  color: var(--term-icon);
+}
+
+.pane__rename {
+  flex: 1;
+  min-width: 0;
+  height: 20px;
+  border: 1px solid var(--accent);
+  border-radius: 4px;
+  box-shadow: 0 0 0 2px var(--accent-glow);
+  background: var(--panel);
+  color: var(--ink);
+  font-size: 11px;
+  padding: 0 6px;
+  outline: none;
+}
+
+.pane__head--dark .pane__rename {
+  background: var(--term-bg);
+  color: var(--term-title);
+  border-color: var(--term-accent);
+  box-shadow: 0 0 0 2px #d99b7433;
+}
+
+/*
+ * 제목줄을 숨긴 창. 고른 창 표시는 제목줄 밑줄 대신 테두리로, 저장 안 한 변경 · AI 이어가기는
+ * 모서리 칩으로 남긴다. 나머지 조작은 우클릭 메뉴와 단축키에 그대로 있다.
+ */
+.pane--headless.pane--selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.pane--headless-dark {
+  border-color: var(--term-head-line);
+}
+
+.pane--headless-dark.pane--selected {
+  border-color: var(--term-accent);
+  box-shadow: 0 0 0 1px var(--term-accent);
+}
+
+.pane__corner {
+  position: absolute;
+  top: 5px;
+  right: calc(var(--term-bar) + 6px);
+  z-index: 12;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  pointer-events: none;
+}
+
+.pane__corner-dirty {
+  color: var(--accent);
+  font-size: 13px;
+  line-height: 1;
+}
+
+.pane__corner-chip {
+  font-size: 9.5px;
+  font-family: var(--mono);
+  color: var(--term-accent);
+  background: #1b1a18cc;
+  border: 1px solid #d99b7455;
+  border-radius: 9px;
+  padding: 0 7px;
+  line-height: 15px;
 }
 
 .pane__dirty {
@@ -2280,6 +2544,97 @@ mark.md-hit--on {
   min-width: 0;
 }
 
+/* 고른 창 — 종류 · 폴더(또는 파일) · 배율. */
+.statusbar__pane {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 0 1 auto;
+  white-space: nowrap;
+  overflow: hidden;
+  color: var(--ink-3);
+}
+
+.statusbar__kind {
+  font-size: 9px;
+  padding: 0 4px;
+  border-radius: 3px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+}
+
+.statusbar__where {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.statusbar__zoom {
+  color: var(--muted-2);
+}
+
+.statusbar__help {
+  flex: 0 0 auto;
+  height: 16px;
+  padding: 0 6px;
+  border-radius: 4px;
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--muted-2);
+}
+
+.statusbar__help:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+/* ── 단축키 도움말 ──────────────────────────────────── */
+
+.help {
+  width: 640px;
+  max-width: calc(100vw - 60px);
+  max-height: 82vh;
+}
+
+.help__body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 6px 18px 16px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(270px, 1fr));
+  gap: 6px 22px;
+}
+
+.help__group {
+  padding-top: 10px;
+}
+
+.help__row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 3px 0;
+  font-size: 11.5px;
+}
+
+.help__keys {
+  flex: 0 0 auto;
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--ink-2);
+  background: var(--field);
+  border: 1px solid var(--line);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  padding: 0 5px;
+  white-space: nowrap;
+}
+
+.help__label {
+  color: var(--ink-3);
+}
+
 /* ── 컨텍스트 메뉴 ──────────────────────────────────── */
 
 .menu {
@@ -2901,6 +3256,19 @@ mark.md-hit--on {
 .primary-btn:disabled {
   opacity: 0.45;
   cursor: default;
+}
+
+/* 되돌릴 수 없는 진행(세션 삭제) — 강조색보다 한 단계 붉게. */
+.primary-btn--danger {
+  background: #b0472a;
+}
+
+.primary-btn--danger:not(:disabled):hover {
+  background: #8f3a22;
+}
+
+.confirm--danger .confirm__mark {
+  color: #b0472a;
 }
 
 .close-x {

@@ -71,6 +71,10 @@ export interface Pane {
   /** 이미지 패널의 확대 배율(%). 없으면 창에 맞춤. */
   imageZoom?: number | null;
   dirty: boolean;
+  /** 사용자가 붙인 창 제목. 없으면 터미널은 지금 폴더(pwd), 파일은 파일 이름. */
+  customTitle?: string | null;
+  /** 이 창의 제목줄을 숨겼는가. 기본은 보인다. */
+  headerHidden?: boolean;
 }
 
 export interface Session {
@@ -92,7 +96,8 @@ export interface Snapshot {
   version: number;
   sessions: Session[];
   activeId: string;
-  sidebarOpen: boolean;
+  /** 위쪽 세션 탭 줄을 보이는가 (Ctrl+B). */
+  tabsOpen: boolean;
   savedAtEpoch?: number | null;
 }
 
@@ -212,7 +217,21 @@ export interface PtyExitEvent {
   code: number;
 }
 
-/** 사이드바 색상 dot — 디자인의 `DOT` 상수. */
+/** 셸이 알려 준 작업 폴더가 바뀌었다 (`pty://cwd`). 폴더를 읽어 내는 규칙은 Rust 에만 있다. */
+export interface PtyCwdEvent {
+  paneId: string;
+  cwd: string;
+}
+
+/** 화면이 붙어 있지 않은 터미널에서 벨·알림이 왔다 (`pty://bell`). */
+export interface PtyBellEvent {
+  paneId: string;
+}
+
+/** 옆 창으로 옮겨 갈 방향 (Alt+방향키). */
+export type NavDir = 'left' | 'right' | 'up' | 'down';
+
+/** 세션 탭 색상 dot — 디자인의 `DOT` 상수. */
 export const DOT_COLORS = ['#c96442', '#7a5cc0', '#c9a03f', '#5a8f52', '#3f7fa8'];
 
 export const SHELL_LABELS: Record<Shell, string> = {

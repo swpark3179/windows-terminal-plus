@@ -20,14 +20,38 @@
  *
  * 복사·붙여넣기 조합은 **여기 넣지 않는다.** 선택 영역이 있는지 알아야 판정이 갈리므로
  * 터미널 안(`terminalKeyAction`)에서 풀고, 전역 처리기는 지금처럼 모르는 채로 둔다.
+ *
+ * 세션 전환(`Ctrl+Tab` · `Ctrl+Shift+Tab`)은 윈도우 터미널의 다음/이전 탭과 같은 자리다 — xterm 은
+ * Ctrl 이 붙어도 Tab 과 같은 `\t` 를 보내므로 셸은 이 조합을 구분할 수 없다.
+ *
+ * 옆 창으로 옮기기(`Alt+방향키`)는 윈도우 터미널의 moveFocus 와 같은 키다. **Ctrl 이 함께 눌렸으면
+ * 가져가지 않는다** — 윈도우에서 AltGr 은 Ctrl+Alt 로 들어온다.
  */
-export function appOwnsKey(e: KeyboardEvent): boolean {
-  if (!e.ctrlKey) return false;
+export function appOwnsKey(e: KeyLike): boolean {
+  if (e.altKey && !e.ctrlKey && !e.shiftKey) return arrowDir(e) !== null;
+  if (!e.ctrlKey || e.altKey) return false;
   const k = keyName(e);
+  if (k === 'tab') return true;
   if (e.shiftKey) {
     return k === 'p' || k === 'b' || k === 'e' || k === 'f' || k === 't' || k === 's';
   }
   return k === ',' || k === '+' || k === '=' || k === '-' || k === '0';
+}
+
+/** 방향키면 그 방향. */
+export function arrowDir(e: Pick<KeyLike, 'key'>): 'left' | 'right' | 'up' | 'down' | null {
+  switch (e.key) {
+    case 'ArrowLeft':
+      return 'left';
+    case 'ArrowRight':
+      return 'right';
+    case 'ArrowUp':
+      return 'up';
+    case 'ArrowDown':
+      return 'down';
+    default:
+      return null;
+  }
 }
 
 /** 지금 포커스가 터미널 안에 있는가. */

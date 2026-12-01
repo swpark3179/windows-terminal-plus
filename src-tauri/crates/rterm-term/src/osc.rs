@@ -7,11 +7,16 @@
 //! 윈도우에서는 남의 프로세스 작업 폴더를 밖에서 읽을 수 없다. 윈도우 터미널이 그러듯
 //! **셸이 프롬프트마다 스스로 알려 주게** 하는 것이 유일한 길이다.
 
-/// 셸이 프롬프트마다 알려 주는 것.
+/// 셸(또는 그 안의 프로그램)이 OSC 로 알려 주는 것.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShellEvent {
     /// `OSC 9;9;<path> ST` 또는 `OSC 7;file://<host>/<path> ST`.
     Cwd(String),
+    /// 데스크톱 알림을 청했다 — `OSC 9;<글> ST`(iTerm2) 또는 `OSC 777;notify;<제목>;<본문> ST`.
+    ///
+    /// 글은 쓰지 않는다. 다른 세션에서 온 것이면 그 탭에 "봐야 할 것이 있다" 는 점만 찍는다
+    /// (벨과 같은 취급). 화면 속 프로그램이 정하는 글이라 어디에도 그대로 싣지 않는 것이 안전하다.
+    Notify,
 }
 
 /// OSC 페이로드 상한. 넘으면 통째로 버린다.
@@ -125,7 +130,20 @@ fn parse(payload: &[u8]) -> Option<ShellEvent> {
     if let Some(rest) = text.strip_prefix("7;") {
         return sanitize(&from_file_url(rest)?).map(ShellEvent::Cwd);
     }
+    if let Some(rest) = text.strip_prefix("9;") {
+        // `9;<숫자>` · `9;<숫자>;…` 는 ConEmu 하위명령(4 = 진행률 등)이다 — 알림이 아니다.
+        return (!conemu_subcommand(rest) && !rest.trim().is_empty()).then_some(ShellEvent::Notify);
+    }
+    if text.starts_with("777;notify;") {
+        return Some(ShellEvent::Notify);
+    }
     None
+}
+
+/// `4;1;50` · `12` 처럼 숫자로 시작해 `;` 나 끝으로 이어지는가.
+fn conemu_subcommand(rest: &str) -> bool {
+    let digits = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+    digits > 0 && matches!(rest.as_bytes().get(digits), None | Some(b';'))
 }
 
 /// `file://host/C:/work` → `C:/work`, `file:///home/u` → `/home/u`.
@@ -250,6 +268,25 @@ mod tests {
         assert!(scan(&[b"hello \x1b[32mworld\x1b[0m\r\n"]).is_empty());
         // 창 제목(OSC 0/2)과 클립보드(OSC 52)는 우리 것이 아니다.
         assert!(scan(&[b"\x1b]0;pwsh\x07\x1b]52;c;aGk=\x07"]).is_empty());
+    }
+
+    #[test]
+    fn osc_9_text_and_osc_777_are_notifications() {
+        assert_eq!(scan(&[b"\x1b]9;Claude is waiting for your input\x07"]), vec![ShellEvent::Notify]);
+        assert_eq!(scan(&[b"\x1b]9;3 tasks done\x1b\\"]), vec![ShellEvent::Notify]);
+        assert_eq!(scan(&[b"\x1b]777;notify;codex;done\x07"]), vec![ShellEvent::Notify]);
+    }
+
+    #[test]
+    fn conemu_subcommands_are_not_notifications() {
+        // 진행률(9;4)은 winget·pwsh 가 흔히 찍는다. 알림으로 읽으면 탭에 점이 끊임없이 뜬다.
+        assert!(scan(&[b"\x1b]9;4;1;50\x07\x1b]9;4;0\x07\x1b]9;12\x07"]).is_empty());
+        assert!(scan(&[b"\x1b]9;\x07"]).is_empty(), "빈 알림은 없다");
+        // 폴더 마커는 여전히 폴더다.
+        assert_eq!(
+            scan(&[b"\x1b]9;9;C:\\work\x07"]),
+            vec![ShellEvent::Cwd("C:\\work".into())]
+        );
     }
 
     #[test]

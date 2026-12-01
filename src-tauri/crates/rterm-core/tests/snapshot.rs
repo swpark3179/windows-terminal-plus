@@ -136,7 +136,49 @@ fn an_old_snapshot_with_ai_session_ids_still_loads() {
     let pane = &loaded.sessions[0].panes[0];
     assert_eq!(pane.cwd, None, "없던 필드는 비어서 들어온다");
     assert_eq!(pane.ai, None);
+    assert_eq!(pane.custom_title, None);
+    assert!(!pane.header_hidden, "제목줄은 보이는 채로 들어온다");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_old_sidebar_flag_becomes_the_tab_bar_flag() {
+    // 세션 목록이 왼쪽 사이드바에서 위쪽 탭 줄로 옮겨 갔다. 접어 둔 사람은 탭 줄도 숨긴 채로 연다.
+    let dir = temp_dir("sidebar");
+    let path = Snapshot::path_in(&dir);
+    let mut snap = Snapshot::seed("C:/work/demo");
+    snap.save(&path).expect("save");
+    let raw = std::fs::read_to_string(&path).unwrap();
+    assert!(raw.contains(r#""tabsOpen": true"#), "새 이름으로 적는다: {raw}");
+    assert!(!raw.contains("sidebarOpen"));
+
+    std::fs::write(&path, raw.replace(r#""tabsOpen": true"#, r#""sidebarOpen": false"#)).unwrap();
+    let loaded = Snapshot::load(&path).expect("예전 이름도 읽힌다");
+    assert!(!loaded.tabs_open, "접어 둔 사이드바 = 숨긴 탭 줄");
+
+    std::fs::write(&path, raw.replace(r#""tabsOpen": true,"#, "")).unwrap();
+    let loaded = Snapshot::load(&path).expect("없으면 기본값");
+    assert!(loaded.tabs_open, "적혀 있지 않으면 보인다");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn moving_a_session_reorders_the_tabs() {
+    let mut snap = Snapshot::seed("C:/work/demo");
+    snap.sessions.push(Session::new("b", "C:/b", 1));
+    snap.sessions.push(Session::new("c", "C:/c", 2));
+    let names = |s: &Snapshot| s.sessions.iter().map(|x| x.name.clone()).collect::<Vec<_>>();
+    let c = snap.sessions[2].id.clone();
+    let first = snap.sessions[0].id.clone();
+
+    assert!(snap.move_session(&c, 0));
+    assert_eq!(names(&snap), ["c", "demo", "b"]);
+
+    assert!(snap.move_session(&first, 99), "범위를 넘으면 맨 끝으로");
+    assert_eq!(names(&snap), ["c", "b", "demo"]);
+
+    assert!(!snap.move_session("ses_없음", 0), "없는 세션이면 아무것도 바꾸지 않는다");
+    assert_eq!(names(&snap), ["c", "b", "demo"]);
 }
 
 #[test]

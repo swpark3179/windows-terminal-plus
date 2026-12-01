@@ -55,7 +55,7 @@ export function makeSnapshot(): Snapshot {
     version: 1,
     sessions: [session],
     activeId: session.id,
-    sidebarOpen: true,
+    tabsOpen: true,
     savedAtEpoch: 1_700_000_000,
   };
 }
@@ -137,6 +137,53 @@ export function withCreatedFile(args?: { name?: string }): Snapshot {
     mode: 'edit',
   });
   return snap;
+}
+
+/** 두 세션 — 두 번째 세션의 터미널이 살아 있다 (탭 전환 · 닫기 확인 · 알림 점). */
+export const SECOND_SESSION = 'ses_second';
+export const SECOND_TERM_PANE = 'p-second-term';
+
+export function withTwoSessions(): Snapshot {
+  const snap = makeSnapshot();
+  const second: Session = {
+    ...snap.sessions[0],
+    id: SECOND_SESSION,
+    name: 'api · 서버',
+    cwd: 'C:/work/api',
+    color: 1,
+    grid: { cols: 1, rows: 1, colWeights: [1], rowWeights: [1] },
+    panes: [pane(SECOND_TERM_PANE, { kind: 'term', title: 'pwsh · 새 터미널', alive: true })],
+  };
+  return { ...snap, sessions: [...snap.sessions, second] };
+}
+
+// ── 이벤트 (`@tauri-apps/api/event` 대역) ─────────────────
+//
+// 스토어는 부팅 때 한 번만 듣기 시작하므로(모듈 단위) 처리기는 테스트를 넘어 남는다 — 그래서
+// `resetBackend` 가 지우지 않는다. 처리기는 늘 그때의 스토어를 읽으므로 그래도 된다.
+type Listener = (event: { payload: unknown }) => void;
+const listeners = new Map<string, Set<Listener>>();
+
+export function fakeListen(name: string, fn: Listener): Promise<() => void> {
+  const set = listeners.get(name) ?? new Set<Listener>();
+  set.add(fn);
+  listeners.set(name, set);
+  return Promise.resolve(() => set.delete(fn));
+}
+
+/** Rust 가 `app.emit(name, payload)` 한 것처럼 처리기들을 부른다. */
+export function emitEvent(name: string, payload: unknown) {
+  listeners.get(name)?.forEach((fn) => fn({ payload }));
+}
+
+/** 활성 세션의 창 하나를 고친 스냅샷으로 갈아 끼운다. */
+function patchPane(paneId: string | undefined, patch: Partial<Pane>): Snapshot {
+  const sessions = backend.snapshot.sessions.map((s) => ({
+    ...s,
+    panes: s.panes.map((p) => (p.id === paneId ? { ...p, ...patch } : p)),
+  }));
+  backend.snapshot = { ...backend.snapshot, sessions };
+  return backend.snapshot;
 }
 
 /** 창을 닫으려 할 때 프론트엔드가 등록해 둔 처리기. */
@@ -267,9 +314,12 @@ export async function fakeInvoke(cmd: string, args?: unknown): Promise<unknown> 
       return backend.snapshot;
     }
     case 'session_create':
-      // Rust 가 새 세션을 "터미널 하나 · 세션 전체화면" 으로 세워 돌려준다.
-      backend.snapshot = withNewSession();
+      // Rust 가 새 세션을 "터미널 하나 · 세션 전체화면" 으로 세워 돌려준다. 탭 줄 숨김은 그대로다.
+      backend.snapshot = { ...withNewSession(), tabsOpen: backend.snapshot.tabsOpen };
       return backend.snapshot;
+    case 'set_tabs_open':
+      backend.snapshot = { ...backend.snapshot, tabsOpen: (args as { open: boolean }).open };
+      return 0;
     case 'pane_create_file': {
       // Rust 는 만들기와 열기를 한 번에 한다 — 빈 블럭이 그 파일 창으로 바뀐 스냅샷이 돌아온다.
       if (backend.createFileError) throw backend.createFileError;
@@ -281,11 +331,59 @@ export async function fakeInvoke(cmd: string, args?: unknown): Promise<unknown> 
     case 'pane_reveal_cwd':
       // 어느 폴더를 여는지는 Rust 가 정한다 — 여기서는 셸이 알려 준 폴더를 열었다고 답한다.
       return { path: TERM_CWD, source: 'live' };
+    case 'session_activate': {
+      const id = (args as { sessionId: string }).sessionId;
+      backend.snapshot = { ...backend.snapshot, activeId: id };
+      return backend.snapshot;
+    }
+    case 'session_delete': {
+      const id = (args as { sessionId: string }).sessionId;
+      const sessions = backend.snapshot.sessions.filter((s) => s.id !== id);
+      const activeId = sessions.some((s) => s.id === backend.snapshot.activeId)
+        ? backend.snapshot.activeId
+        : sessions[0].id;
+      backend.snapshot = { ...backend.snapshot, sessions, activeId };
+      return backend.snapshot;
+    }
+    case 'session_move': {
+      const a = args as { sessionId: string; toIndex: number };
+      const sessions = [...backend.snapshot.sessions];
+      const from = sessions.findIndex((s) => s.id === a.sessionId);
+      const [moving] = sessions.splice(from, 1);
+      sessions.splice(Math.min(a.toIndex, sessions.length), 0, moving);
+      backend.snapshot = { ...backend.snapshot, sessions };
+      return backend.snapshot;
+    }
+    case 'session_update': {
+      const a = args as { sessionId: string; patch: Partial<Session> };
+      const sessions = backend.snapshot.sessions.map((s) =>
+        s.id === a.sessionId ? { ...s, ...a.patch } : s,
+      );
+      backend.snapshot = { ...backend.snapshot, sessions };
+      return backend.snapshot;
+    }
+    case 'pane_set_custom_title': {
+      const a = args as { paneId: string; title: string | null };
+      return patchPane(a.paneId, { customTitle: a.title?.trim() || null });
+    }
+    case 'pane_set_header_hidden': {
+      const a = args as { paneId: string; hidden: boolean };
+      return patchPane(a.paneId, { headerHidden: a.hidden });
+    }
+    case 'session_set_headers_hidden': {
+      const hidden = (args as { hidden: boolean }).hidden;
+      const sessions = backend.snapshot.sessions.map((s) =>
+        s.id === backend.snapshot.activeId
+          ? { ...s, panes: s.panes.map((p) => ({ ...p, headerHidden: hidden })) }
+          : s,
+      );
+      backend.snapshot = { ...backend.snapshot, sessions };
+      return backend.snapshot;
+    }
     case 'pty_write':
     case 'pty_resize':
     case 'pty_clear':
     case 'pty_detach':
-    case 'set_sidebar_open':
     case 'snapshot_flush':
       return null;
     default:

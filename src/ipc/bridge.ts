@@ -28,7 +28,8 @@ import type {
 export const bootApp = () => invoke<Boot>('app_boot');
 export const flushSnapshot = () => invoke<number>('snapshot_flush');
 export const resetSnapshot = () => invoke<Snapshot>('snapshot_reset');
-export const setSidebarOpen = (open: boolean) => invoke<number>('set_sidebar_open', { open });
+/** 위쪽 세션 탭 줄을 보일지 (Ctrl+B). 스냅샷에 남는다. */
+export const setTabsOpen = (open: boolean) => invoke<number>('set_tabs_open', { open });
 
 // ── 세션 ────────────────────────────────────────────────
 /** 만들기 창에서 받은 이름으로 세션을 만든다. 비워 두면 Rust 가 `새 세션 N` 으로 짓는다. */
@@ -40,6 +41,9 @@ export const activateSession = (sessionId: string) =>
   invoke<Snapshot>('session_activate', { sessionId });
 export const updateSession = (sessionId: string, patch: SessionPatch) =>
   invoke<Snapshot>('session_update', { sessionId, patch });
+/** 탭을 끌어 놓은 자리(`toIndex`)로 세션을 옮긴다. */
+export const moveSession = (sessionId: string, toIndex: number) =>
+  invoke<Snapshot>('session_move', { sessionId, toIndex });
 
 // ── 레이아웃 ─────────────────────────────────────────────
 export const splitPane = (sessionId: string, paneId: string, dir: SplitDir) =>
@@ -87,6 +91,17 @@ export const setPaneFull = (sessionId: string, paneId: string | null) =>
 
 export const setPaneMdMode = (sessionId: string, paneId: string, mode: MdMode) =>
   invoke<Snapshot>('pane_set_md_mode', { sessionId, paneId, mode });
+
+/** 창 제목을 바꾼다. `null`·빈 값이면 기본 표시(pwd · 파일 이름)로. 다듬기는 Rust 가 한다. */
+export const setPaneCustomTitle = (sessionId: string, paneId: string, title: string | null) =>
+  invoke<Snapshot>('pane_set_custom_title', { sessionId, paneId, title });
+
+export const setPaneHeaderHidden = (sessionId: string, paneId: string, hidden: boolean) =>
+  invoke<Snapshot>('pane_set_header_hidden', { sessionId, paneId, hidden });
+
+/** 세션의 모든 창 제목줄을 한꺼번에 숨기거나 보인다. */
+export const setSessionHeadersHidden = (sessionId: string, hidden: boolean) =>
+  invoke<Snapshot>('session_set_headers_hidden', { sessionId, hidden });
 
 // ── 터미널 ───────────────────────────────────────────────
 /**
