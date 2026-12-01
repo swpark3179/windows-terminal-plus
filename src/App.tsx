@@ -18,6 +18,7 @@ import { StatusBar } from './components/StatusBar';
 import { TitleBar } from './components/TitleBar';
 import { Toast } from './components/Toast';
 import { flushSnapshot } from './ipc/bridge';
+import { createDropHint, pointInBox } from './lib/fileDrop';
 import { appOwnsKey, arrowDir, terminalFocused } from './lib/keys';
 import { activePanes, activeSession, dirtyPanes, useStore } from './state/store';
 
@@ -162,31 +163,44 @@ export function App() {
   // ── OS 에서 끌어온 파일 ────────────────────────────
   //
   // Tauri 웹뷰는 HTML5 파일 드롭을 막아 두므로 네이티브 이벤트로 실제 경로를 받는다.
+  // 안내("여기에 놓아 파일 열기")는 커서가 창 격자 위에 있는 동안만 — 격자 밖으로 나가거나,
+  // `Esc` 로 그만두거나, OS 의 `over` 가 끊기면 걷는다(`lib/fileDrop.ts`).
   useEffect(() => {
+    const hint = createDropHint((on) => useStore.getState().setFileDrop(on));
+    // 네이티브 좌표는 물리 픽셀이다 → CSS 픽셀.
+    const css = (p: { x: number; y: number }) => {
+      const ratio = window.devicePixelRatio || 1;
+      return { x: p.x / ratio, y: p.y / ratio };
+    };
+    const overStage = (p: { x: number; y: number }) => {
+      const { x, y } = css(p);
+      return pointInBox(document.querySelector('.stage')?.getBoundingClientRect(), x, y);
+    };
+
     const pending = getCurrentWebview().onDragDropEvent((event) => {
       const store = useStore.getState();
       const payload = event.payload;
 
-      if (payload.type === 'over') {
-        store.setFileDrop(true);
+      if (payload.type === 'enter' || payload.type === 'over') {
+        hint.over(overStage(payload.position));
         return;
       }
       if (payload.type === 'leave') {
-        store.setFileDrop(false);
+        hint.end();
         return;
       }
       if (payload.type !== 'drop') return;
 
-      store.setFileDrop(false);
+      hint.end();
       const path = payload.paths[0];
       if (!path) return;
 
       const session = activeSession(store.snapshot);
       if (!session) return;
 
-      // 놓은 지점 아래의 창을 찾는다 (물리 좌표 → CSS 좌표).
-      const ratio = window.devicePixelRatio || 1;
-      const el = document.elementFromPoint(payload.position.x / ratio, payload.position.y / ratio);
+      // 놓은 지점 아래의 창을 찾는다.
+      const at = css(payload.position);
+      const el = document.elementFromPoint(at.x, at.y);
       const hostId = el instanceof Element ? el.closest('[data-pane]')?.getAttribute('data-pane') : null;
       const under = session.panes.find((p) => p.id === hostId);
 
@@ -200,7 +214,16 @@ export function App() {
       void store.openFile(target.id, path);
     });
 
+    // 끄는 동안 웹뷰가 키를 받고 있으면 `Esc` 로도 걷는다. 터미널에 가는 `Esc` 는 막지 않는다.
+    // (보통은 끌기를 시작한 쪽이 키를 쥐고 있고, 그쪽이 끌기를 그만두면 OS 가 `leave` 를 보낸다.)
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') hint.end();
+    };
+    window.addEventListener('keydown', onKey, true);
+
     return () => {
+      window.removeEventListener('keydown', onKey, true);
+      hint.dispose();
       void pending.then((un) => un());
     };
   }, []);

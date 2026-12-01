@@ -24,8 +24,17 @@ vi.mock('@tauri-apps/api/window', async () => {
   return { getCurrentWindow: () => windowStub };
 });
 
+// OS 파일 끌기 — 앱이 붙인 처리기를 붙잡아 두었다가 테스트가 네이티브 이벤트를 흉내 내 부른다.
+const dragDrop = vi.hoisted(() => ({
+  handler: null as null | ((event: { payload: Record<string, unknown> }) => void),
+}));
 vi.mock('@tauri-apps/api/webview', () => ({
-  getCurrentWebview: () => ({ onDragDropEvent: () => Promise.resolve(() => {}) }),
+  getCurrentWebview: () => ({
+    onDragDropEvent: (fn: (event: { payload: Record<string, unknown> }) => void) => {
+      dragDrop.handler = fn;
+      return Promise.resolve(() => {});
+    },
+  }),
 }));
 
 vi.mock('@tauri-apps/api/event', async () => {
@@ -54,6 +63,7 @@ vi.mock('@xterm/addon-web-links', () => ({ WebLinksAddon: class {} }));
 vi.mock('@xterm/addon-clipboard', () => ({ ClipboardAddon: class {}, Base64: class {} }));
 
 import { App } from './App';
+import { DROP_IDLE_MS } from './lib/fileDrop';
 import { terminalFocused } from './lib/keys';
 import { useStore } from './state/store';
 import { lastTerminal } from './test/xtermStub';
@@ -1180,5 +1190,83 @@ describe('보지 않는 세션의 알림', () => {
     fireEvent.mouseUp(window);
     await waitFor(() => expect(useStore.getState().snapshot?.activeId).toBe(SECOND_SESSION));
     expect(tab().querySelector('.tab__alert')).toBeNull();
+  });
+});
+
+describe('OS 에서 파일 끌어오기', () => {
+  /** 창 격자(.stage)가 화면의 (0,40)~(800,560) 을 차지한다고 친다 — 위는 탭 줄 · 타이틀바. */
+  function fakeStage() {
+    const stage = document.querySelector('.stage') as HTMLElement;
+    stage.getBoundingClientRect = () =>
+      ({ left: 0, top: 40, right: 800, bottom: 560, width: 800, height: 520, x: 0, y: 40 }) as DOMRect;
+  }
+  const drag = (payload: Record<string, unknown>) => act(() => dragDrop.handler?.({ payload }));
+  const overlay = () => document.querySelector('.drop-overlay');
+
+  async function boot() {
+    render(<App />);
+    await waitForBoot();
+    fakeStage();
+  }
+
+  it('터미널 위로 끌어오면 안내가 뜨고, 격자 밖(탭 줄 · 타이틀바)으로 빠져나가면 걷힌다', async () => {
+    await boot();
+    drag({ type: 'enter', paths: ['C:/docs/a.md'], position: { x: 300, y: 300 } });
+    expect(overlay()).toBeTruthy();
+    drag({ type: 'over', position: { x: 300, y: 200 } });
+    expect(overlay()).toBeTruthy();
+
+    // 위쪽으로 빠져나간다 — 같은 웹뷰 안이라 leave 는 오지 않는다.
+    drag({ type: 'over', position: { x: 300, y: 20 } });
+    expect(overlay()).toBeNull();
+
+    // 다시 들어오면 다시 뜬다.
+    drag({ type: 'over', position: { x: 300, y: 200 } });
+    expect(overlay()).toBeTruthy();
+  });
+
+  it('Esc 로 그만두면(leave) 걷히고 · 웹뷰가 키를 받고 있으면 Esc 키로도 걷힌다', async () => {
+    await boot();
+    drag({ type: 'over', position: { x: 300, y: 300 } });
+    expect(overlay()).toBeTruthy();
+    drag({ type: 'leave' });
+    expect(overlay()).toBeNull();
+
+    drag({ type: 'over', position: { x: 300, y: 300 } });
+    expect(overlay()).toBeTruthy();
+    fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
+    expect(overlay()).toBeNull();
+  });
+
+  it('leave 를 놓쳐도 over 가 끊기면 걷힌다', async () => {
+    await boot();
+    vi.useFakeTimers();
+    try {
+      drag({ type: 'over', position: { x: 300, y: 300 } });
+      expect(overlay()).toBeTruthy();
+      act(() => {
+        vi.advanceTimersByTime(DROP_IDLE_MS);
+      });
+      expect(overlay()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('놓으면 걷히고 놓은 자리의 빈 블럭에 연다', async () => {
+    await boot();
+    // jsdom 은 배치를 하지 않는다 — 놓은 자리 아래가 빈 블럭이라고 친다.
+    const had = document.elementFromPoint;
+    document.elementFromPoint = () => paneEl(EMPTY_PANE);
+    try {
+      drag({ type: 'over', position: { x: 300, y: 300 } });
+      drag({ type: 'drop', paths: ['C:/docs/a.md'], position: { x: 300, y: 300 } });
+      expect(overlay()).toBeNull();
+      await waitFor(() =>
+        expect(backend.lastArgs('pane_open_file')).toMatchObject({ paneId: EMPTY_PANE, path: 'C:/docs/a.md' }),
+      );
+    } finally {
+      document.elementFromPoint = had;
+    }
   });
 });

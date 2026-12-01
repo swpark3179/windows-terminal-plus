@@ -21,6 +21,7 @@ export function ContextMenu() {
   const ctx = useStore((s) => s.ctx);
   const snapshot = useStore((s) => s.snapshot);
   const close = useStore((s) => s.closeContext);
+  const closeSessionList = useStore((s) => s.closeSessionList);
   const openSettings = useStore((s) => s.openSettings);
   const toggleEdit = useStore((s) => s.toggleEdit);
   const duplicateSession = useStore((s) => s.duplicateSession);
@@ -49,15 +50,23 @@ export function ContextMenu() {
   const boxRef = useRef<HTMLDivElement | null>(null);
   const exitRef = useExitMotion(boxRef);
 
-  // 메뉴 밖을 누르면 닫는다.
+  // 세션 목록의 행에서 연 메뉴 — 메뉴가 닫힐 때 목록도 함께 닫는다.
+  const fromList = ctx?.kind === 'session' && !!ctx.fromList;
+
+  // 메뉴 밖을 누르면 닫는다. 목록에서 연 메뉴는 목록 밖을 눌렀을 때 목록도 같이 닫는다 —
+  // 목록 안(검색 칸 · 다른 행)을 누른 것은 목록을 계속 쓰겠다는 것이라 메뉴만 걷는다.
   useEffect(() => {
     if (!ctx) return;
     const onDown = (e: MouseEvent) => {
-      if (!boxRef.current?.contains(e.target as Node)) close();
+      const target = e.target as Node;
+      if (boxRef.current?.contains(target)) return;
+      close();
+      const inList = target instanceof Element && !!target.closest('.session-list');
+      if (fromList && !inList) closeSessionList();
     };
     window.addEventListener('mousedown', onDown, true);
     return () => window.removeEventListener('mousedown', onDown, true);
-  }, [ctx, close]);
+  }, [ctx, fromList, close, closeSessionList]);
 
   // 화면 밖으로 넘치지 않게 — 항목 수가 메뉴마다 달라 부르는 쪽이 높이를 짐작할 수 없다.
   // 그린 직후 실제 크기를 재어 안쪽으로 당긴다(오른쪽 끝 탭 · 아래쪽 창에서 연 메뉴).
@@ -105,7 +114,6 @@ export function ContextMenu() {
         key: 'del',
         icon: '✕',
         label: '세션 삭제',
-        shortcut: snapshot.sessions.length > 1 ? '가운데 클릭' : undefined,
         danger: true,
         run: () => requestDeleteSession(ctx.id),
       },
@@ -249,6 +257,8 @@ export function ContextMenu() {
           onMouseLeave={m.preview ? () => setSplitPreview(null) : undefined}
           onClick={() => {
             close();
+            // 목록의 행에서 연 메뉴 — 항목을 골랐으면 목록도 할 일을 다 했다.
+            if (fromList) closeSessionList();
             m.run();
           }}
         >

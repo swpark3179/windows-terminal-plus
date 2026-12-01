@@ -1,6 +1,6 @@
 /**
- * 세션 탭 — 전환 · 이름 바꾸기 · 닫기(확인) · 끌어 순서 바꾸기 · 자리 바꾸기(따로 한 줄 · 타이틀바)
- * · 넘친 탭 넘겨 보기.
+ * 세션 탭 — 전환 · 이름 바꾸기 · 닫기(우클릭 메뉴 · 확인) · 끌어 순서 바꾸기 · 자리 바꾸기(따로 한 줄 ·
+ * 타이틀바) · 넘친 탭 넘겨 보기 · 세션 목록에서 연 메뉴.
  */
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
@@ -19,6 +19,7 @@ vi.mock('@tauri-apps/api/event', () => ({ listen: () => Promise.resolve(() => {}
 
 import { ConfirmDialog } from './ConfirmDialog';
 import { ContextMenu } from './ContextMenu';
+import { SessionList } from './SessionList';
 import { SessionTabs } from './SessionTabs';
 import { useStore } from '../state/store';
 import type { Snapshot } from '../state/types';
@@ -52,10 +53,29 @@ function setup(snapshot = withTwoSessions()) {
         <SessionTabs placement="title" />
       </div>
       <SessionTabs placement="row" />
+      <SessionList />
       <ConfirmDialog />
       <ContextMenu />
     </>,
   );
+}
+
+/** 지금 떠 있는 우클릭 메뉴(퇴장 중인 복제본은 빼고). */
+const menu = () => document.querySelector('.menu:not([data-exit])') as HTMLElement | null;
+
+/** 떠 있는 메뉴에서 그 이름의 항목. */
+function menuItem(label: string): HTMLElement {
+  const item = Array.from(menu()?.querySelectorAll<HTMLElement>('.menu__item') ?? []).find(
+    (el) => el.querySelector('.menu__label')?.textContent === label,
+  );
+  if (!item) throw new Error(`메뉴에 "${label}" 이 없다`);
+  return item;
+}
+
+/** 탭을 우클릭해 `세션 삭제` 를 누른다 — 탭에서 세션을 닫는 유일한 길. */
+function deleteFromTab(id: string) {
+  fireEvent.contextMenu(tab(id), { clientX: 120, clientY: 20 });
+  fireEvent.click(menuItem('세션 삭제'));
 }
 
 /** 세션 `n` 개 — 앞의 둘은 `withTwoSessions` 그대로, 나머지는 셸이 멈춘 복제. */
@@ -138,16 +158,33 @@ describe('세션 탭', () => {
     expect(backend.calls).not.toContain('session_update');
   });
 
-  it('터미널이 돌고 있는 세션은 닫기 전에 묻는다 — 가운데 클릭도 같다', async () => {
+  it('탭에는 닫기 단추가 없고 가운데 클릭으로도 닫히지 않는다 — 닫기는 우클릭 메뉴로만', () => {
     setup();
+    expect(tab(FIRST).querySelector('button')).toBeNull();
+    expect(tab(SECOND_SESSION).querySelector('button')).toBeNull();
+    expect(screen.queryByLabelText(/닫기$/)).toBeNull();
+
+    fireEvent.mouseDown(tab(SECOND_SESSION), { button: 1 });
     fireEvent(tab(SECOND_SESSION), new MouseEvent('auxclick', { bubbles: true, button: 1 }));
+    expect(useStore.getState().confirm).toBeNull();
+    expect(backend.calls).not.toContain('session_delete');
+    expect(tab(SECOND_SESSION)).toBeTruthy();
+
+    // 메뉴의 `세션 삭제` 에는 가운데 클릭 안내가 더는 붙지 않는다.
+    fireEvent.contextMenu(tab(SECOND_SESSION), { clientX: 120, clientY: 20 });
+    expect(menuItem('세션 삭제').querySelector('.menu__shortcut')?.textContent).toBe('');
+  });
+
+  it('터미널이 돌고 있는 세션은 닫기 전에 묻는다', async () => {
+    setup();
+    deleteFromTab(SECOND_SESSION);
     expect(screen.getByText('세션을 삭제할까요?')).toBeInTheDocument();
     expect(backend.calls).not.toContain('session_delete');
 
     fireEvent.click(screen.getByText('취소'));
     expect(backend.calls).not.toContain('session_delete');
 
-    fireEvent.click(within(SECOND_SESSION).closeButton());
+    deleteFromTab(SECOND_SESSION);
     fireEvent.click(screen.getByText('세션 삭제'));
     await waitFor(() => expect(backend.lastArgs('session_delete')).toEqual({ sessionId: SECOND_SESSION }));
     await waitFor(() => expect(tab(SECOND_SESSION)).toBeNull());
@@ -157,7 +194,7 @@ describe('세션 탭', () => {
     const snap = withTwoSessions();
     snap.sessions[1].panes[0].alive = false;
     setup(snap);
-    fireEvent.click(within(SECOND_SESSION).closeButton());
+    deleteFromTab(SECOND_SESSION);
     await waitFor(() => expect(backend.lastArgs('session_delete')).toEqual({ sessionId: SECOND_SESSION }));
   });
 
@@ -165,16 +202,16 @@ describe('세션 탭', () => {
     const snap = withTwoSessions();
     snap.sessions[0].panes = makeDirtySnapshot().sessions[0].panes;
     setup(snap);
-    fireEvent.click(within(FIRST).closeButton());
+    deleteFromTab(FIRST);
     expect(screen.getByText('저장 후 삭제')).toBeInTheDocument();
     expect(screen.getByText('저장하지 않고 삭제')).toBeInTheDocument();
   });
 
-  it('세션이 하나뿐이면 닫기 버튼이 없다', () => {
+  it('세션이 하나뿐이면 지울 수 없다', () => {
     setup(makeSnapshot());
-    expect(tab(FIRST).querySelector('.tab__close')).toBeNull();
-    act(() => useStore.getState().requestDeleteSession(FIRST));
+    deleteFromTab(FIRST);
     expect(useStore.getState().toast).toBe('마지막 세션은 삭제할 수 없습니다');
+    expect(backend.calls).not.toContain('session_delete');
   });
 
   it('끌어 놓으면 그 자리로 옮긴다 — 조금 움직인 것은 끌기가 아니다', async () => {
@@ -299,8 +336,80 @@ describe('넘치는 탭', () => {
   });
 });
 
-function within(id: string) {
-  return {
-    closeButton: () => tab(id).querySelector('.tab__close') as HTMLButtonElement,
-  };
-}
+describe('세션 목록에서 연 세션 메뉴', () => {
+  const row = (name: string) =>
+    Array.from(document.querySelectorAll<HTMLElement>('.session-list .session-row')).find(
+      (el) => el.querySelector('.session-row__name')?.textContent === name,
+    ) as HTMLElement;
+  const listOpen = () => useStore.getState().sessionList !== null;
+
+  function openList() {
+    setup();
+    fireEvent.click(screen.getByLabelText('세션 목록'));
+    expect(document.querySelector('.session-list')).toBeTruthy();
+  }
+
+  /** 행을 우클릭할 때 브라우저가 보내는 순서 — 누름이 먼저 오고 그다음 contextmenu. */
+  function rightClick(el: HTMLElement) {
+    fireEvent.mouseDown(el, { button: 2, clientX: 200, clientY: 80 });
+    fireEvent.contextMenu(el, { clientX: 200, clientY: 80 });
+  }
+
+  it('행을 우클릭해도 목록은 닫히지 않는다 — 그 세션으로 가서 메뉴가 목록 위에 뜬다', async () => {
+    openList();
+    rightClick(row('api · 서버'));
+    await waitFor(() => expect(useStore.getState().snapshot?.activeId).toBe(SECOND_SESSION));
+    expect(menu()?.querySelector('.menu__title')?.textContent).toBe('api · 서버');
+    expect(listOpen()).toBe(true);
+    expect(document.querySelector('.session-list')).toBeTruthy();
+  });
+
+  it('메뉴에서 항목을 고르면 목록도 같이 닫힌다', async () => {
+    openList();
+    rightClick(row('api · 서버'));
+    await waitFor(() => expect(useStore.getState().snapshot?.activeId).toBe(SECOND_SESSION));
+
+    // 메뉴 위를 누르는 동안에는 목록이 먼저 닫히지 않는다.
+    const item = menuItem('세션 복제');
+    fireEvent.mouseDown(item, { button: 0 });
+    expect(listOpen()).toBe(true);
+
+    fireEvent.click(item);
+    expect(menu()).toBeNull();
+    expect(listOpen()).toBe(false);
+    await waitFor(() => expect(backend.lastArgs('session_duplicate')).toEqual({ sessionId: SECOND_SESSION }));
+  });
+
+  it('빈 곳을 눌러 메뉴를 닫으면 목록도 같이 닫힌다', () => {
+    openList();
+    rightClick(row(useStore.getState().snapshot!.sessions[0].name));
+    expect(menu()).toBeTruthy();
+
+    fireEvent.mouseDown(document.body, { button: 0 });
+    expect(menu()).toBeNull();
+    expect(listOpen()).toBe(false);
+  });
+
+  it('목록 안을 누르면 메뉴만 걷히고 목록은 남는다 — 다른 행을 우클릭하면 그 세션의 메뉴로', async () => {
+    openList();
+    const firstName = useStore.getState().snapshot!.sessions[0].name;
+    rightClick(row(firstName));
+    expect(menu()?.querySelector('.menu__title')?.textContent).toBe(firstName);
+
+    fireEvent.mouseDown(screen.getByLabelText('세션 검색'), { button: 0 });
+    expect(menu()).toBeNull();
+    expect(listOpen()).toBe(true);
+
+    rightClick(row(firstName));
+    rightClick(row('api · 서버'));
+    await waitFor(() => expect(menu()?.querySelector('.menu__title')?.textContent).toBe('api · 서버'));
+    expect(listOpen()).toBe(true);
+  });
+
+  it('탭에서 연 메뉴는 예전처럼 목록을 닫는다', () => {
+    openList();
+    fireEvent.contextMenu(tab(FIRST), { clientX: 120, clientY: 20 });
+    expect(menu()).toBeTruthy();
+    expect(listOpen()).toBe(false);
+  });
+});

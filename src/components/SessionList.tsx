@@ -9,6 +9,9 @@ const WIDTH = 300;
 /**
  * 세션 목록 드롭다운 — 탭 옆의 `⌄`, 또는 탭을 따로 한 줄로 펼쳤을 때 타이틀바의 세션 이름에서 연다.
  * 예전 사이드바의 검색과 행 모양을 그대로 이어 쓴다. ↑↓ 로 고르고 엔터로 간다.
+ *
+ * 행을 우클릭하면 목록을 띄워 둔 채 그 세션의 메뉴가 위에 뜬다. 예전에는 메뉴가 뜨면서 목록이
+ * 닫혀, 세션이 많아 탭이 가려진 사람은 메뉴를 고른 뒤 어느 세션이었는지 다시 찾아야 했다.
  */
 export function SessionList() {
   const at = useStore((s) => s.sessionList);
@@ -27,7 +30,12 @@ export function SessionList() {
     if (!at) return;
     setPick(0);
     const onDown = (e: MouseEvent) => {
-      if (!boxRef.current?.contains(e.target as Node)) close();
+      const target = e.target as Node;
+      if (boxRef.current?.contains(target)) return;
+      // 행을 우클릭해 연 세션 메뉴 위를 누른 것 — 목록은 메뉴가 닫을 때 같이 닫힌다
+      // (`ContextMenu`). 여기서 먼저 닫으면 항목을 고르기도 전에 목록이 사라진다.
+      if (target instanceof Element && target.closest('.menu')) return;
+      close();
     };
     window.addEventListener('mousedown', onDown, true);
     return () => window.removeEventListener('mousedown', onDown, true);
@@ -98,13 +106,10 @@ export function SessionList() {
               onClick={() => go(s.id)}
               onContextMenu={(e) => {
                 e.preventDefault();
-                if (s.id !== snapshot.activeId) void activate(s.id);
-                openContext({
-                  kind: 'session',
-                  id: s.id,
-                  x: Math.min(e.clientX, window.innerWidth - 224),
-                  y: Math.min(e.clientY, window.innerHeight - 230),
-                });
+                // 목록은 띄워 둔 채 그 세션의 메뉴를 연다 — 메뉴에서 고르거나 바깥을 눌러
+                // 메뉴를 닫을 때 목록도 같이 닫힌다(`ContextMenu`).
+                if (s.id !== snapshot.activeId) void activate(s.id, { keepList: true });
+                openContext({ kind: 'session', id: s.id, x: e.clientX, y: e.clientY, fromList: true });
               }}
             >
               <span

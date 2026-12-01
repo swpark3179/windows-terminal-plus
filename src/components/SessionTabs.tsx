@@ -84,9 +84,11 @@ function readScroll(el: HTMLElement | null): ScrollState {
  * 가려진 탭에 알림이 오면 그쪽 화살표에 점이 찍힌다. 고른 탭은 늘 보이는 자리로 끌려 온다.
  * `＋` 는 탭 바로 뒤에 붙어 넘쳐도 밀려나지 않는다.
  *
- * 클릭 = 전환, 더블클릭 · F2 = 이름 바꾸기, 가운데 클릭 · ✕ = 닫기(실행 중이면 먼저 묻는다),
- * 우클릭 = 세션 메뉴, 끌기 = 순서 바꾸기. 끌기는 마우스 이벤트로 직접 한다 — 이 웹뷰는 OS 파일
- * 드롭을 받으려고 네이티브 드롭 처리를 켜 두어서 HTML5 드래그 이벤트가 오지 않는다.
+ * 클릭 = 전환, 더블클릭 · F2 = 이름 바꾸기, 우클릭 = 세션 메뉴, 끌기 = 순서 바꾸기.
+ * 닫기는 우클릭 메뉴의 `세션 삭제` 하나뿐이다(실행 중이면 먼저 묻는다). 예전에는 탭마다 `✕` 가
+ * 있고 가운데 클릭으로도 닫혔는데, 탭을 고르거나 끌다가 잘못 눌러 세션을 날리기 쉬웠다.
+ * 끌기는 마우스 이벤트로 직접 한다 — 이 웹뷰는 OS 파일 드롭을 받으려고 네이티브 드롭 처리를
+ * 켜 두어서 HTML5 드래그 이벤트가 오지 않는다.
  */
 export function SessionTabs({ placement }: { placement: 'row' | 'title' }) {
   const snapshot = useStore((s) => s.snapshot);
@@ -94,7 +96,6 @@ export function SessionTabs({ placement }: { placement: 'row' | 'title' }) {
   const renaming = useStore((s) => s.renamingSession);
   const activate = useStore((s) => s.activateSession);
   const openContext = useStore((s) => s.openContext);
-  const requestDelete = useStore((s) => s.requestDeleteSession);
   const startRename = useStore((s) => s.startRenameSession);
   const renameSession = useStore((s) => s.renameSession);
   const cancelRename = useStore((s) => s.cancelRenameSession);
@@ -146,7 +147,6 @@ export function SessionTabs({ placement }: { placement: 'row' | 'title' }) {
   if (!snapshot || !shown) return null;
 
   const sessions = previewOrder(snapshot.sessions, drag);
-  const closable = snapshot.sessions.length > 1;
 
   /** `‹`(-1) · `›`(+1) — 가려진 탭이 한 쪽 분량 보이도록 넘긴다. */
   const page = (dir: -1 | 1) => {
@@ -249,7 +249,8 @@ export function SessionTabs({ placement }: { placement: 'row' | 'title' }) {
                 title={`${s.name}\n${s.cwd} · ${s.shell}`}
                 onMouseDown={(e) => {
                   if (e.button === 1) {
-                    // 가운데 버튼의 자동 스크롤을 막는다 — 닫기는 auxclick 에서.
+                    // 가운데 버튼의 자동 스크롤을 막는다. 가운데 클릭은 아무 일도 하지 않는다 —
+                    // 예전에는 세션을 닫았는데, 잘못 눌러 날리기 쉬워서 우클릭 메뉴로만 닫는다.
                     e.preventDefault();
                     return;
                   }
@@ -262,11 +263,6 @@ export function SessionTabs({ placement }: { placement: 'row' | 'title' }) {
                     dragged.current = false;
                     e.preventDefault();
                   }
-                }}
-                onAuxClick={(e) => {
-                  if (e.button !== 1) return;
-                  e.preventDefault();
-                  requestDelete(s.id);
                 }}
                 onDoubleClick={() => startRename(s.id)}
                 onContextMenu={(e) => {
@@ -299,21 +295,6 @@ export function SessionTabs({ placement }: { placement: 'row' | 'title' }) {
                   </span>
                 )}
                 {alert && <span className="tab__alert" title="보지 않는 동안 벨 · 알림이 왔습니다" />}
-                {closable && !editing && (
-                  <button
-                    className="tab__close"
-                    title="세션 닫기 · 가운데 클릭"
-                    aria-label={`${s.name} 닫기`}
-                    onMouseDown={(e) => e.stopPropagation()}
-                    onDoubleClick={(e) => e.stopPropagation()}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      requestDelete(s.id);
-                    }}
-                  >
-                    ✕
-                  </button>
-                )}
               </div>
             );
           })}
