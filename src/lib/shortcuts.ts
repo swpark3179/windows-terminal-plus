@@ -16,9 +16,10 @@ export const SHORTCUTS: ShortcutGroup[] = [
     items: [
       { keys: 'Ctrl+Shift+T', label: '새 세션 — 이름 묻는 창' },
       { keys: 'Ctrl+Tab · Ctrl+Shift+Tab', label: '다음 · 이전 세션' },
-      { keys: 'Ctrl+B · Ctrl+Shift+B', label: '세션 탭 줄 숨기기 · 보이기' },
+      { keys: 'Ctrl+B · Ctrl+Shift+B', label: '세션 탭 자리 — 따로 한 줄 · 타이틀바 안' },
       { keys: 'Ctrl+,', label: '세션 설정' },
       { keys: '탭 더블클릭 · 가운데 클릭', label: '세션 이름 바꾸기 · 세션 닫기' },
+      { keys: '탭 우클릭 · ‹ ›', label: '세션 메뉴 · 넘친 탭 넘겨 보기' },
     ],
   },
   {

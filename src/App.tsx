@@ -83,7 +83,7 @@ export function App() {
       }
 
       // 새 세션 — 윈도우 터미널의 "새 탭"(Ctrl+Shift+T)과 같은 자리.
-      // 탭 줄을 숨겼든 터미널이 포커스를 쥐고 있든 늘 열려 있어야 하는 길이다.
+      // 탭이 어디에 있든 터미널이 포커스를 쥐고 있든 늘 열려 있어야 하는 길이다.
       // 이름을 묻는 창이 먼저 뜨고, 이름을 받아야 세션이 만들어진다.
       if (e.ctrlKey && e.shiftKey && k === 't') {
         e.preventDefault();
@@ -261,7 +261,7 @@ export function App() {
   return (
     <div className="app">
       <TitleBar />
-      <SessionTabs />
+      <SessionTabs placement="row" />
       <div className="main">
         {editMode && <EditToolbar />}
         <PaneGrid />

@@ -317,29 +317,77 @@ describe('새 세션', () => {
     expect(backend.calls).not.toContain('session_create');
   });
 
-  it('탭 줄을 숨겨도 세션을 더 만들고, 타이틀바에서 세션 목록을 연다', async () => {
+  it('Ctrl+B 는 탭을 타이틀바로 올린다 — 세션 · ＋ · 세션 목록이 그대로 있다', async () => {
     render(<App />);
     await waitForBoot();
+    const titleTabs = () => document.querySelector('.titlebar .tabs--title') as HTMLElement | null;
 
-    // Ctrl+B 로 숨기면 탭 줄이 통째로 사라지고, 그 상태가 스냅샷에 남는다.
+    // 따로 한 줄이던 탭이 타이틀바 안으로 들어가고, 그 상태가 스냅샷에 남는다.
+    // 예전에는 여기서 탭이 통째로 사라져 타이틀바에 지금 세션 하나만 남았다.
     fireEvent.keyDown(window, { key: 'b', ctrlKey: true });
-    await waitFor(() => expect(document.querySelector('.tabs')).toBeNull());
+    await waitFor(() => expect(document.querySelector('.tabs--row')).toBeNull());
     expect(backend.lastArgs('set_tabs_open')).toEqual({ open: false });
+    expect(titleTabs()).toBeTruthy();
+    // 지금 세션 크럼 자리를 탭이 대신한다.
+    expect(document.querySelector('.titlebar__crumb')).toBeNull();
 
-    // 지금 세션은 타이틀바에 남고, 누르면 세션 목록이 뜬다.
-    fireEvent.click(document.querySelector('.titlebar__crumb') as HTMLElement);
+    // `＋` 는 탭 바로 뒤에 있다.
+    fireEvent.click(within(titleTabs()!).getByLabelText('새 세션'));
+    fireEvent.keyDown(nameInput(), { key: 'Enter' });
+    await expectFullTerminalSession();
+    await waitFor(() => expect(titleTabs()!.querySelectorAll('[role="tab"]')).toHaveLength(2));
+    expect(titleTabs()!.querySelector('[aria-selected="true"]')?.textContent).toContain('새 세션 2');
+
+    fireEvent.click(within(titleTabs()!).getByLabelText('세션 목록'));
     expect(screen.getByLabelText('세션 검색')).toBeInTheDocument();
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(useStore.getState().sessionList).toBeNull();
 
-    fireEvent.keyDown(window, { key: 'T', ctrlKey: true, shiftKey: true });
-    fireEvent.keyDown(nameInput(), { key: 'Enter' });
-    await expectFullTerminalSession();
-
-    // 다시 Ctrl+B — 탭 줄이 돌아온다.
+    // 다시 Ctrl+B — 탭이 따로 한 줄로 돌아가고 타이틀바에는 지금 세션이 다시 선다.
     fireEvent.keyDown(window, { key: 'b', ctrlKey: true });
-    await waitFor(() => expect(document.querySelector('.tabs')).toBeTruthy());
-    expect(within(document.querySelector('.tabs') as HTMLElement).getByLabelText('새 세션')).toBeTruthy();
+    await waitFor(() => expect(document.querySelector('.tabs--row')).toBeTruthy());
+    expect(titleTabs()).toBeNull();
+    expect(within(document.querySelector('.tabs--row') as HTMLElement).getByLabelText('새 세션')).toBeTruthy();
+    expect(document.querySelector('.titlebar__crumb')).toBeTruthy();
+  });
+
+  it('사이드바를 접어 두었던 옛 스냅샷도 세션이 다 보인다 — 우클릭은 세션 메뉴', async () => {
+    // Rust 는 옛 `sidebarOpen: false` 를 `tabsOpen: false` 로 읽는다.
+    backend.snapshot = { ...withTwoSessions(), tabsOpen: false };
+    render(<App />);
+    await waitForBoot();
+
+    const tabs = Array.from(document.querySelectorAll('.titlebar [role="tab"]'));
+    expect(tabs.map((t) => t.getAttribute('data-session'))).toEqual(['ses_test', SECOND_SESSION]);
+    expect(within(document.querySelector('.titlebar') as HTMLElement).getByLabelText('새 세션')).toBeTruthy();
+
+    fireEvent.contextMenu(tabs[1], { clientX: 300, clientY: 20 });
+    await waitFor(() => expect(useStore.getState().snapshot?.activeId).toBe(SECOND_SESSION));
+    expect(document.querySelector('.menu__title')?.textContent).toBe('api · 서버');
+    expect(screen.getByText('탭을 따로 한 줄로 펼치기')).toBeInTheDocument();
+
+    // 메뉴의 이름 바꾸기는 타이틀바의 탭 안에서 제자리로.
+    fireEvent.click(screen.getByText('이름 바꾸기'));
+    const input = within(document.querySelector('.titlebar') as HTMLElement).getByLabelText('세션 이름');
+    fireEvent.change(input, { target: { value: '서버' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() =>
+      expect(backend.lastArgs('session_update')).toEqual({ sessionId: SECOND_SESSION, patch: { name: '서버' } }),
+    );
+  });
+
+  it('탭을 따로 한 줄로 펼쳤을 때 타이틀바의 지금 세션을 우클릭해도 세션 메뉴가 뜬다', async () => {
+    render(<App />);
+    await waitForBoot();
+
+    fireEvent.contextMenu(document.querySelector('.titlebar__crumb') as HTMLElement, { clientX: 200, clientY: 20 });
+    expect(document.querySelector('.menu__title')?.textContent).toBe('rterm · main');
+    for (const label of ['새 세션…', '설정…', '이름 바꾸기', '세션 복제', '탭을 타이틀바로 올리기', '세션 삭제']) {
+      expect(screen.getByText(label)).toBeInTheDocument();
+    }
+
+    fireEvent.click(screen.getByText('새 세션…'));
+    expect(useStore.getState().newSession).toBe(true);
   });
 
   it('Ctrl+Shift+T 는 터미널 안에서도 이름 묻는 창을 연다', async () => {

@@ -75,7 +75,7 @@ export function CommandPalette() {
       { icon: '⊞', label: '레이아웃 편집 모드', shortcut: 'Ctrl+E', run: () => store.toggleEdit() },
       {
         icon: '▤',
-        label: snapshot.tabsOpen ? '세션 탭 줄 숨기기' : '세션 탭 줄 보이기',
+        label: snapshot.tabsOpen ? '세션 탭을 타이틀바로 올리기' : '세션 탭을 따로 한 줄로 펼치기',
         shortcut: 'Ctrl+B',
         run: () => store.toggleTabs(),
       },
