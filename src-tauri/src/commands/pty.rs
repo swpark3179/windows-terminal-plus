@@ -37,6 +37,23 @@ pub struct ExitEvent {
     pub code: u32,
 }
 
+/// 셸이 알려 준 작업 폴더가 **바뀌었을 때** (`pty://cwd`). 창 제목줄이 이 값을 보여 준다.
+///
+/// 폴더를 읽어 내는 규칙은 `rterm-term::osc` 한 곳에만 있다 — 화면은 받은 값을 그대로 쓴다.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CwdEvent {
+    pub pane_id: String,
+    pub cwd: String,
+}
+
+/// 화면이 붙어 있지 않은 터미널에서 벨·알림이 왔다 (`pty://bell`). 그 세션 탭에 점이 찍힌다.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BellEvent {
+    pub pane_id: String,
+}
+
 /// "버퍼 지우기" 시퀀스 — 프론트엔드의 `CLEAR_BUFFER_SEQ` 와 **같은 값이어야 한다.**
 const CLEAR_BUFFER_SEQ: &[u8] = b"\x1b[H\x1b[2J\x1b[3J";
 
@@ -158,18 +175,39 @@ fn shell_spec(
     Ok(spec)
 }
 
+/// 마커 한 덩어리를 반영한 결과 — 화면에 알릴 것만.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct ShellUpdate {
+    /// 폴더가 **바뀌었으면** 새 폴더. 프롬프트마다 같은 값이 오므로 그대로면 `None`.
+    cwd: Option<String>,
+    /// 알림(OSC 9 · 777)을 청했다.
+    notify: bool,
+}
+
 /// 셸 통합 마커를 슬롯의 실시간 정보에 반영한다.
-fn apply_shell_events(meta: &ShellMetaRef, events: &[rterm_term::ShellEvent]) {
+fn apply_shell_events(meta: &ShellMetaRef, events: &[rterm_term::ShellEvent]) -> ShellUpdate {
     let mut m = meta.lock();
+    let mut update = ShellUpdate::default();
     for ev in events {
         match ev {
             rterm_term::ShellEvent::Cwd(path) => {
                 m.integration = true;
                 m.prompt_seq = m.prompt_seq.wrapping_add(1);
-                m.cwd = Some(path.clone());
+                if m.cwd.as_deref() != Some(path.as_str()) {
+                    m.cwd = Some(path.clone());
+                    update.cwd = Some(path.clone());
+                }
             }
+            rterm_term::ShellEvent::Notify => update.notify = true,
         }
     }
+    update
+}
+
+/// 보는 사람이 없는 동안의 벨·알림을 **한 번만** 알리기로 한다. 이번에 알려야 하면 `true`.
+fn raise_attention(meta: &ShellMetaRef) -> bool {
+    let mut m = meta.lock();
+    !std::mem::replace(&mut m.attention, true)
 }
 
 /// 셸 통합이 없는 셸(ssh 등)에서 첫 줄을 보내기 전에 주는 시간. 프롬프트가 뜰 틈이다.
@@ -232,6 +270,8 @@ pub fn pty_open(
         if let Some(slot) = terms.get(&pane_id) {
             if slot.pty.is_alive() {
                 *slot.sink.lock() = Some(on_data);
+                // 다시 보고 있으니 그사이 울린 벨은 확인한 셈이다.
+                slot.meta.lock().attention = false;
                 let mut core = slot.core.lock();
                 core.resize(cols as usize, rows as usize);
                 let restored = core.serialize_for_attach(SCROLLBACK_LINES);
@@ -299,6 +339,8 @@ pub fn pty_open(
     let sink_for_read = sink.clone();
     let core_for_read = core.clone();
     let meta_for_read = meta.clone();
+    let read_app = app.clone();
+    let read_pane = pane_id.clone();
     let on_exit_app = app.clone();
     let on_exit_pane = pane_id.clone();
     let meta_for_exit = meta.clone();
@@ -306,18 +348,43 @@ pub fn pty_open(
     let pty = PtyHandle::spawn(
         spec,
         move |chunk| {
-            // 1) authoritative 버퍼 갱신 + 셸 통합 마커 수집
-            let events = {
+            // 1) authoritative 버퍼 갱신 + 셸 통합 마커 · 벨 수집
+            let (events, bell) = {
                 let mut core = core_for_read.lock();
                 core.feed(chunk);
-                core.take_shell_events()
+                (core.take_shell_events(), core.take_bell())
             };
-            if !events.is_empty() {
-                apply_shell_events(&meta_for_read, &events);
+            let update = if events.is_empty() {
+                ShellUpdate::default()
+            } else {
+                apply_shell_events(&meta_for_read, &events)
+            };
+            // 폴더는 화면이 붙어 있지 않아도 알린다 — 다른 세션의 창 제목줄도 돌아왔을 때 맞아야 한다.
+            if let Some(cwd) = update.cwd {
+                let _ = read_app.emit(
+                    "pty://cwd",
+                    CwdEvent {
+                        pane_id: read_pane.clone(),
+                        cwd,
+                    },
+                );
             }
             // 2) 렌더용 raw 바이트를 웹뷰로 (붙어 있는 xterm 이 있을 때만)
-            if let Some(channel) = sink_for_read.lock().as_ref() {
-                let _ = channel.send(Response::new(chunk.to_vec()));
+            let attached = match sink_for_read.lock().as_ref() {
+                Some(channel) => {
+                    let _ = channel.send(Response::new(chunk.to_vec()));
+                    true
+                }
+                None => false,
+            };
+            // 3) 아무도 보고 있지 않은 터미널이 불렀다 — 그 세션 탭에 알린다 (붙어 있으면 화면이 깜빡인다).
+            if (bell || update.notify) && !attached && raise_attention(&meta_for_read) {
+                let _ = read_app.emit(
+                    "pty://bell",
+                    BellEvent {
+                        pane_id: read_pane.clone(),
+                    },
+                );
             }
         },
         move |code| {
@@ -566,6 +633,34 @@ mod tests {
         assert!(m.integration, "마커를 봤으면 통합이 켜진다");
         assert_eq!(m.cwd.as_deref(), Some("/tmp/work"));
         assert_eq!(m.prompt_seq, 1, "프롬프트가 한 번 돌았다");
+    }
+
+    #[test]
+    fn only_a_changed_folder_is_reported_to_the_screen() {
+        // 셸은 프롬프트마다 같은 폴더를 다시 알린다. 매번 화면에 보내면 이벤트가 쏟아진다.
+        let meta: ShellMetaRef = Arc::new(Mutex::new(ShellMeta::default()));
+        let cwd = |p: &str| rterm_term::ShellEvent::Cwd(p.into());
+
+        assert_eq!(apply_shell_events(&meta, &[cwd("/a")]).cwd.as_deref(), Some("/a"));
+        assert_eq!(apply_shell_events(&meta, &[cwd("/a")]).cwd, None, "그대로면 알리지 않는다");
+        assert_eq!(meta.lock().prompt_seq, 2, "그래도 프롬프트는 센다");
+        assert_eq!(
+            apply_shell_events(&meta, &[cwd("/b"), cwd("/c")]).cwd.as_deref(),
+            Some("/c"),
+            "한 덩어리에 여럿이면 마지막 폴더"
+        );
+        let notify = apply_shell_events(&meta, &[rterm_term::ShellEvent::Notify]);
+        assert!(notify.notify);
+        assert_eq!(notify.cwd, None);
+    }
+
+    #[test]
+    fn attention_is_raised_once_until_the_screen_comes_back() {
+        let meta: ShellMetaRef = Arc::new(Mutex::new(ShellMeta::default()));
+        assert!(raise_attention(&meta), "처음 울리면 알린다");
+        assert!(!raise_attention(&meta), "확인하기 전에는 다시 알리지 않는다");
+        meta.lock().attention = false; // 다시 붙었다 (`pty_open` 의 재연결 경로)
+        assert!(raise_attention(&meta));
     }
 
     fn core_with_scrollback() -> TermCore {

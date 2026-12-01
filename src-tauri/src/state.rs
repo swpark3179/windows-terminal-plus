@@ -26,6 +26,9 @@ pub struct ShellMeta {
     pub integration: bool,
     /// 프롬프트가 돌아온 횟수. 복원 명령을 언제 흘려보낼지 정하는 데 쓴다.
     pub prompt_seq: u64,
+    /// 화면이 붙어 있지 않은 동안(다른 세션을 보는 중) 벨·알림이 와서 이미 알렸는가.
+    /// 다시 붙을 때 지운다 — 그 전까지는 몇 번 울려도 한 번만 알린다.
+    pub attention: bool,
 }
 
 pub type ShellMetaRef = Arc<Mutex<ShellMeta>>;

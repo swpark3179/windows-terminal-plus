@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { useExitMotion } from '../lib/motion';
+import { headingText, paneHeading } from '../lib/paneTitle';
 import { terminalClipboard } from '../lib/terminalRegistry';
 import { activeSession, useStore } from '../state/store';
 import type { SplitDir } from '../state/types';
@@ -23,7 +24,12 @@ export function ContextMenu() {
   const openSettings = useStore((s) => s.openSettings);
   const toggleEdit = useStore((s) => s.toggleEdit);
   const duplicateSession = useStore((s) => s.duplicateSession);
-  const deleteSession = useStore((s) => s.deleteSession);
+  const requestDeleteSession = useStore((s) => s.requestDeleteSession);
+  const startRenameSession = useStore((s) => s.startRenameSession);
+  const toggleTabs = useStore((s) => s.toggleTabs);
+  const startRenamePane = useStore((s) => s.startRenamePane);
+  const setPaneHeader = useStore((s) => s.setPaneHeader);
+  const setMdMode = useStore((s) => s.setMdMode);
   const splitPane = useStore((s) => s.splitPane);
   const startMerge = useStore((s) => s.startMerge);
   const startSwap = useStore((s) => s.startSwap);
@@ -36,6 +42,9 @@ export function ContextMenu() {
   const savePane = useStore((s) => s.savePane);
   const revealCwd = useStore((s) => s.revealCwd);
   const setSplitPreview = useStore((s) => s.setSplitPreview);
+  const liveCwds = useStore((s) => s.liveCwds);
+  const liveTitles = useStore((s) => s.liveTitles);
+  const home = useStore((s) => s.home);
   const boxRef = useRef<HTMLDivElement | null>(null);
   const exitRef = useExitMotion(boxRef);
 
@@ -58,23 +67,38 @@ export function ContextMenu() {
 
   if (ctx.kind === 'session') {
     const target = snapshot.sessions.find((s) => s.id === ctx.id);
-    title = target?.id ?? '';
+    title = target?.name ?? '';
     items.push(
       { key: 'set', icon: '⚙', label: '설정…', shortcut: 'Ctrl+,', run: openSettings },
+      {
+        key: 'ren',
+        icon: '✎',
+        label: '이름 바꾸기',
+        shortcut: '탭 더블클릭',
+        run: () => {
+          // 이름은 탭에서 고친다 — 탭 줄을 숨겨 두었으면 다시 보인다.
+          if (!snapshot.tabsOpen) toggleTabs();
+          startRenameSession(ctx.id);
+        },
+      },
       { key: 'lay', icon: '⊞', label: '레이아웃 편집', shortcut: 'Ctrl+E', run: toggleEdit },
       { key: 'dup', icon: '⧉', label: '세션 복제', run: () => void duplicateSession(ctx.id) },
       {
         key: 'del',
         icon: '✕',
         label: '세션 삭제',
+        shortcut: snapshot.sessions.length > 1 ? '가운데 클릭' : undefined,
         danger: true,
-        run: () => void deleteSession(ctx.id),
+        run: () => requestDeleteSession(ctx.id),
       },
     );
   } else {
     const pane = session.panes.find((p) => p.id === ctx.id);
     if (!pane) return null;
-    title = pane.kind === 'empty' ? '빈 블럭' : pane.title;
+    title =
+      pane.kind === 'empty'
+        ? '빈 블럭'
+        : headingText(paneHeading(pane, { liveCwd: liveCwds[pane.id], liveTitle: liveTitles[pane.id], home }));
 
     items.push(
       {
@@ -99,6 +123,28 @@ export function ContextMenu() {
       },
       { key: 'swap', icon: '⇄', label: '이 창부터 위치 교환', run: () => startSwap(ctx.id) },
     );
+
+    if (pane.kind !== 'empty') {
+      items.push(
+        { key: 'title', icon: '✎', label: '제목 바꾸기…', run: () => startRenamePane(ctx.id) },
+        {
+          key: 'head',
+          icon: '▭',
+          label: pane.headerHidden ? '제목줄 보이기' : '제목줄 숨기기',
+          run: () => void setPaneHeader(ctx.id, !pane.headerHidden),
+        },
+      );
+      // 제목줄을 숨기면 뷰어/에디터 전환 버튼도 함께 숨는다 — 여기서 이어 준다.
+      if (pane.kind === 'md' && pane.headerHidden) {
+        const editing = pane.mode === 'edit';
+        items.push({
+          key: 'md',
+          icon: editing ? '◉' : '✎',
+          label: editing ? '뷰어로 보기' : '에디터로 고치기',
+          run: () => void setMdMode(ctx.id, editing ? 'view' : 'edit'),
+        });
+      }
+    }
 
     if (pane.kind === 'term') {
       items.push(

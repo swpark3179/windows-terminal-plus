@@ -270,6 +270,80 @@ pub fn pane_set_md_mode(
     })
 }
 
+/// 제목줄에 실을 사용자 제목의 최대 길이(글자). 더 길면 자른다 — 제목줄은 어차피 한 줄이다.
+const MAX_CUSTOM_TITLE: usize = 80;
+
+/// 사용자가 친 제목을 스냅샷에 남길 모양으로 다듬는다. 비면 `None` — 기본 표시(pwd · 파일 이름)로.
+///
+/// 제어문자와 방향 전환 문자(U+202A~202E · U+2066~2069 · U+200E/F)는 걷어낸다. 붙여 넣은 글에 섞여
+/// 들어오면 제목줄 배치가 깨지거나 보이는 순서가 뒤집힌다(`lib/termText.ts` 와 같은 자세).
+fn clean_custom_title(raw: Option<String>) -> Option<String> {
+    let raw = raw?;
+    let cleaned: String = raw
+        .chars()
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .filter(|c| {
+            !c.is_control()
+                && !matches!(*c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(trimmed.chars().take(MAX_CUSTOM_TITLE).collect::<String>().trim_end().to_string())
+}
+
+/// 창 제목을 바꾼다. `None`·빈 값이면 기본 표시로 되돌린다.
+#[tauri::command]
+pub fn pane_set_custom_title(
+    state: State<'_, AppState>,
+    session_id: String,
+    pane_id: String,
+    title: Option<String>,
+) -> Result<Snapshot, String> {
+    let title = clean_custom_title(title);
+    mutate(&state, &session_id, |s| {
+        let pane = s
+            .pane_mut(&pane_id)
+            .ok_or_else(|| "창을 찾을 수 없습니다".to_string())?;
+        pane.custom_title = title;
+        Ok(())
+    })
+}
+
+/// 창 하나의 제목줄을 숨기거나 다시 보인다.
+#[tauri::command]
+pub fn pane_set_header_hidden(
+    state: State<'_, AppState>,
+    session_id: String,
+    pane_id: String,
+    hidden: bool,
+) -> Result<Snapshot, String> {
+    mutate(&state, &session_id, |s| {
+        let pane = s
+            .pane_mut(&pane_id)
+            .ok_or_else(|| "창을 찾을 수 없습니다".to_string())?;
+        pane.header_hidden = hidden;
+        Ok(())
+    })
+}
+
+/// 세션의 모든 창 제목줄을 한꺼번에. 빈 블럭에도 적어 두어 거기 무엇을 열면 그대로 따른다.
+#[tauri::command]
+pub fn session_set_headers_hidden(
+    state: State<'_, AppState>,
+    session_id: String,
+    hidden: bool,
+) -> Result<Snapshot, String> {
+    mutate(&state, &session_id, |s| {
+        for pane in &mut s.panes {
+            pane.header_hidden = hidden;
+        }
+        Ok(())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -412,5 +486,33 @@ mod tests {
             .new_pane_id;
         assert_eq!(f.pane(&c).split_from, None);
         assert_eq!(f.open(&c), None);
+    }
+
+    #[test]
+    fn a_custom_title_is_trimmed_cleaned_and_capped() {
+        let t = |v: &str| clean_custom_title(Some(v.into()));
+        assert_eq!(t("  API 서버  ").as_deref(), Some("API 서버"));
+        assert_eq!(t("   "), None, "비면 기본 표시로");
+        assert_eq!(clean_custom_title(None), None);
+        assert_eq!(t("줄\n바꿈\t탭").as_deref(), Some("줄 바꿈 탭"), "한 줄로 편다");
+        assert_eq!(t("a\u{1b}[31mb").as_deref(), Some("a[31mb"), "제어문자는 걷어낸다");
+        assert_eq!(t("\u{202e}evil\u{2066}").as_deref(), Some("evil"), "방향 전환 문자도");
+        let long = "가".repeat(200);
+        assert_eq!(t(&long).unwrap().chars().count(), MAX_CUSTOM_TITLE);
+    }
+
+    #[test]
+    fn hiding_all_headers_touches_every_pane_of_the_session() {
+        let f = Fixture::new("headers");
+        let b = f.split();
+        mutate(&f.state, &f.session_id, |s| {
+            for pane in &mut s.panes {
+                pane.header_hidden = true;
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert!(f.pane(&b).header_hidden);
+        assert!(f.pane(&f.term_id).header_hidden);
     }
 }

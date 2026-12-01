@@ -10,15 +10,26 @@ import { FilePicker } from './components/FilePicker';
 import { NewFileDialog } from './components/NewFileDialog';
 import { NewSessionDialog } from './components/NewSessionDialog';
 import { PaneGrid } from './components/PaneGrid';
-import { SessionHeader } from './components/SessionHeader';
+import { SessionList } from './components/SessionList';
+import { SessionTabs } from './components/SessionTabs';
 import { SettingsModal } from './components/SettingsModal';
-import { Sidebar } from './components/Sidebar';
+import { ShortcutHelp } from './components/ShortcutHelp';
 import { StatusBar } from './components/StatusBar';
 import { TitleBar } from './components/TitleBar';
 import { Toast } from './components/Toast';
 import { flushSnapshot } from './ipc/bridge';
-import { appOwnsKey, terminalFocused } from './lib/keys';
+import { appOwnsKey, arrowDir, terminalFocused } from './lib/keys';
 import { activePanes, activeSession, dirtyPanes, useStore } from './state/store';
+
+/** 입력을 받는 모달이 떠 있는가 — 그동안은 세션·창을 옮기는 키를 듣지 않는다. */
+function modalOpen(s: ReturnType<typeof useStore.getState>): boolean {
+  return !!(s.palette || s.settings || s.newSession || s.confirm || s.picker || s.newFile || s.help);
+}
+
+/** 글을 치는 칸(팔레트·설정·이름 고치기 등). 터미널의 입력칸(textarea)은 여기에 들지 않는다. */
+function typingTarget(t: EventTarget | null): boolean {
+  return t instanceof HTMLInputElement || t instanceof HTMLSelectElement;
+}
 
 /** 크래시로 스냅샷을 통째로 잃지 않도록 주기적으로 한 번 기록한다. */
 const FLUSH_INTERVAL_MS = 120_000;
@@ -52,8 +63,27 @@ export function App() {
         return;
       }
 
+      // 세션 전환 — 윈도우 터미널의 다음/이전 탭(Ctrl+Tab · Ctrl+Shift+Tab)과 같은 자리.
+      // 브라우저의 Tab 포커스 이동도 함께 막는다.
+      if (e.ctrlKey && !e.altKey && k === 'tab') {
+        e.preventDefault();
+        if (!modalOpen(store)) store.cycleSession(e.shiftKey ? -1 : 1);
+        return;
+      }
+
+      // 옆 창으로 — 윈도우 터미널의 moveFocus(Alt+방향키). AltGr(Ctrl+Alt)·Shift 는 넘긴다.
+      // 웹뷰의 Alt+← (뒤로 가기)도 함께 막는다.
+      if (e.altKey && !e.ctrlKey && !e.shiftKey) {
+        const dir = arrowDir(e);
+        if (dir && !typingTarget(e.target)) {
+          e.preventDefault();
+          if (!modalOpen(store) && !store.sessionList) store.focusNeighbor(dir);
+          return;
+        }
+      }
+
       // 새 세션 — 윈도우 터미널의 "새 탭"(Ctrl+Shift+T)과 같은 자리.
-      // 사이드바가 접혀 있든 터미널이 포커스를 쥐고 있든 늘 열려 있어야 하는 길이다.
+      // 탭 줄을 숨겼든 터미널이 포커스를 쥐고 있든 늘 열려 있어야 하는 길이다.
       // 이름을 묻는 창이 먼저 뜨고, 이름을 받아야 세션이 만들어진다.
       if (e.ctrlKey && e.shiftKey && k === 't') {
         e.preventDefault();
@@ -73,7 +103,7 @@ export function App() {
       const sel = store.sel;
       if (k === 'b') {
         e.preventDefault();
-        store.toggleSidebar();
+        store.toggleTabs();
       } else if (k === 'e') {
         e.preventDefault();
         store.toggleEdit();
@@ -214,7 +244,7 @@ export function App() {
   //
   // flush 는 저장만 하는 게 아니라 창마다 돌고 있는 AI(`pane.ai`)를 다시 훑는 유일한 자리이기도
   // 하다(`state.rs` 의 `capture_ai`). 저장만 하고 끝내면 그 결과가 화면까지 오지 않아
-  // 사이드바 표시도, 스크롤 막대의 claude·codex 처리도 다음 조작 때까지 미뤄진다.
+  // 탭의 AI 표시도, 스크롤 막대의 claude·codex 처리도 다음 조작 때까지 미뤄진다.
   useEffect(() => {
     const timer = setInterval(() => {
       void flushSnapshot()
@@ -231,16 +261,15 @@ export function App() {
   return (
     <div className="app">
       <TitleBar />
-      <div className="body-row">
-        <Sidebar />
-        <div className="main">
-          <SessionHeader />
-          {editMode && <EditToolbar />}
-          <PaneGrid />
-          <StatusBar />
-        </div>
+      <SessionTabs />
+      <div className="main">
+        {editMode && <EditToolbar />}
+        <PaneGrid />
+        <StatusBar />
       </div>
 
+      <SessionList />
+      <ShortcutHelp />
       <ContextMenu />
       <CommandPalette />
       <FilePicker />

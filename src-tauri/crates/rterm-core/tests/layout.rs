@@ -783,3 +783,100 @@ fn the_split_origin_is_saved_in_camel_case_and_old_snapshots_still_load() {
     let back: rterm_core::Pane = serde_json::from_str(&old).unwrap();
     assert_eq!(back.split_from, None);
 }
+
+// ─────────────────────────────── 창 제목줄 ───────────────────────────────
+
+#[test]
+fn a_split_inherits_a_hidden_header_but_not_the_custom_title() {
+    // 제목줄을 숨긴 창을 나눴다면 새 칸도 숨긴 채로 시작한다. 제목은 그 창의 것이다.
+    let mut s = session();
+    let a = s.panes[0].id.clone();
+    occupy(&mut s, &a, PaneKind::Term);
+    {
+        let p = s.pane_mut(&a).unwrap();
+        p.header_hidden = true;
+        p.custom_title = Some("API 서버".into());
+    }
+
+    let b = split(&mut s, &a, SplitDir::LeftRight).unwrap();
+    let c = split(&mut s, &a, SplitDir::TopBottom).unwrap();
+
+    for id in [&b, &c] {
+        let fresh = s.pane(id).unwrap();
+        assert!(fresh.header_hidden, "숨긴 제목줄은 나눈 칸에도 이어진다");
+        assert_eq!(fresh.custom_title, None, "제목은 물려주지 않는다");
+    }
+    assert_eq!(s.pane(&a).unwrap().custom_title.as_deref(), Some("API 서버"));
+}
+
+#[test]
+fn a_split_of_a_pane_with_a_header_gives_a_block_with_a_header() {
+    let mut s = session();
+    let a = s.panes[0].id.clone();
+    occupy(&mut s, &a, PaneKind::Term);
+    let b = split(&mut s, &a, SplitDir::LeftRight).unwrap();
+    assert!(!s.pane(&b).unwrap().header_hidden, "기본은 보인다");
+}
+
+#[test]
+fn the_title_and_header_travel_with_the_pane_when_swapped_or_merged() {
+    let mut s = session();
+    let a = s.panes[0].id.clone();
+    occupy(&mut s, &a, PaneKind::Term);
+    let b = split(&mut s, &a, SplitDir::LeftRight).unwrap();
+    {
+        let p = s.pane_mut(&a).unwrap();
+        p.custom_title = Some("빌드".into());
+        p.header_hidden = true;
+    }
+
+    swap(&mut s, &a, &b).unwrap();
+    assert_eq!(s.pane(&a).unwrap().custom_title.as_deref(), Some("빌드"));
+    assert!(s.pane(&a).unwrap().header_hidden);
+
+    let keep = merge(&mut s, &[a.clone(), b.clone()]).expect("터미널 + 빈 블럭은 합쳐진다");
+    assert_eq!(keep.keep_id, a);
+    assert_eq!(s.pane(&a).unwrap().custom_title.as_deref(), Some("빌드"));
+    assert!(s.pane(&a).unwrap().header_hidden);
+}
+
+#[test]
+fn closing_a_pane_forgets_its_title_and_header_choice() {
+    let mut s = session();
+    let a = s.panes[0].id.clone();
+    occupy(&mut s, &a, PaneKind::Term);
+    {
+        let p = s.pane_mut(&a).unwrap();
+        p.custom_title = Some("빌드".into());
+        p.header_hidden = true;
+    }
+
+    close_pane(&mut s, &a).unwrap();
+
+    let fresh = &s.panes[0];
+    assert_eq!(fresh.kind, PaneKind::Empty);
+    assert_eq!(fresh.custom_title, None);
+    assert!(!fresh.header_hidden);
+}
+
+#[test]
+fn the_header_fields_are_omitted_when_default_and_old_panes_still_load() {
+    let mut s = session();
+    let a = s.panes[0].id.clone();
+
+    let plain = serde_json::to_string(s.pane(&a).unwrap()).unwrap();
+    assert!(!plain.contains("customTitle"), "없으면 적지 않는다: {plain}");
+    assert!(!plain.contains("headerHidden"), "기본값이면 적지 않는다: {plain}");
+    let back: Pane = serde_json::from_str(&plain).unwrap();
+    assert_eq!(back.custom_title, None);
+    assert!(!back.header_hidden);
+
+    {
+        let p = s.pane_mut(&a).unwrap();
+        p.custom_title = Some("로그".into());
+        p.header_hidden = true;
+    }
+    let json = serde_json::to_string(s.pane(&a).unwrap()).unwrap();
+    assert!(json.contains(r#""customTitle":"로그""#), "프론트엔드가 읽는 모양: {json}");
+    assert!(json.contains(r#""headerHidden":true"#), "프론트엔드가 읽는 모양: {json}");
+}

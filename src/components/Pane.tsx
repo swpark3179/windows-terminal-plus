@@ -1,7 +1,8 @@
 import { activePanes, useStore } from '../state/store';
-import { KIND_STYLE, ZOOM_BASE, type Pane, type Session } from '../state/types';
+import type { Pane, Session } from '../state/types';
 import { ImagePane } from './ImagePane';
 import { MarkdownPane } from './MarkdownPane';
+import { PaneHead } from './PaneHead';
 import { TerminalPane } from './TerminalPane';
 import { TextPane } from './TextPane';
 
@@ -80,13 +81,6 @@ export function PaneView({
   const paneMouseDown = useStore((s) => s.paneMouseDown);
   const paneMouseEnter = useStore((s) => s.paneMouseEnter);
   const openContext = useStore((s) => s.openContext);
-  const requestClosePane = useStore((s) => s.requestClosePane);
-  const zoomBy = useStore((s) => s.zoomBy);
-  const zoomReset = useStore((s) => s.zoomReset);
-  const setMdMode = useStore((s) => s.setMdMode);
-  const toggleFull = useStore((s) => s.toggleFull);
-  // 셸이 OSC 0/2 로 알려 준 제목이 있으면 그것이 진실이다 — 지금 무엇이 도는지를 알려 준다.
-  const liveTitle = useStore((s) => s.liveTitles[pane.id]);
   const preview = useStore((s) => (s.splitPreview?.paneId === pane.id ? s.splitPreview.dir : null));
   const resuming = useStore((s) => s.resuming[pane.id]);
 
@@ -96,7 +90,8 @@ export function PaneView({
   const selected = !editMode && !full && sel === pane.id && session.panes.length > 1;
   const dimmed = dragMerge && !!mergeSet && !inMerge;
   const isEmpty = pane.kind === 'empty';
-  const dark = pane.kind === 'term';
+  /** 제목줄을 숨긴 창. 고른 창 표시는 제목줄 밑줄 대신 테두리로 한다. */
+  const headless = !isEmpty && !!pane.headerHidden;
 
   const onCtx = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -105,12 +100,9 @@ export function PaneView({
       kind: 'pane',
       id: pane.id,
       x: Math.min(e.clientX, window.innerWidth - 224),
-      y: Math.min(e.clientY, window.innerHeight - 260),
+      y: Math.min(e.clientY, window.innerHeight - 360),
     });
   };
-
-  const kind = pane.kind === 'empty' ? null : KIND_STYLE[pane.kind];
-  const title = (pane.kind === 'term' ? liveTitle : undefined) ?? pane.title;
 
   return (
     <div
@@ -118,6 +110,8 @@ export function PaneView({
       className={[
         'pane',
         isEmpty ? 'pane--empty' : '',
+        headless ? 'pane--headless' : '',
+        headless && pane.kind === 'term' ? 'pane--headless-dark' : '',
         marked ? 'pane--marked' : '',
         selected ? 'pane--selected' : '',
         dimmed ? 'pane--dimmed' : '',
@@ -133,120 +127,16 @@ export function PaneView({
       onMouseEnter={() => paneMouseEnter(pane.id)}
       onContextMenu={onCtx}
     >
-      {!isEmpty && kind && (
-        <div
-          className={`pane__head${dark ? ' pane__head--dark' : ''}`}
-          onContextMenu={onCtx}
-          onDoubleClick={(e) => {
-            // 창 제목줄 더블클릭 = 전체화면 토글. 줄 안의 버튼은 제 일을 하게 둔다.
-            if ((e.target as Element).closest('button')) return;
-            void toggleFull(pane.id);
-          }}
-        >
-          <div
-            className="pane__kind"
-            style={{ color: kind.fg, borderColor: kind.ring, background: kind.bg }}
-          >
-            {kind.label}
-          </div>
-          <div className="pane__title" title={pane.path ?? title}>
-            {title}
-          </div>
-          {resuming && (
-            <div className="pane__resume" title={`앱을 다시 켜며 ${resuming} 대화를 이어 붙이는 중`}>
-              ↻ {resuming} 이어가는 중
-            </div>
-          )}
+      {!isEmpty && !headless && <PaneHead pane={pane} full={full} onMenu={onCtx} />}
+      {/* 제목줄을 숨긴 창 — 저장하지 않은 변경과 AI 이어가기만은 모서리에 남겨 둔다. */}
+      {headless && (pane.dirty || resuming) && (
+        <div className="pane__corner" aria-hidden="true">
+          {resuming && <span className="pane__corner-chip">↻ {resuming}</span>}
           {pane.dirty && (
-            <div className="pane__dirty" title="저장되지 않은 변경 · Ctrl+S">
+            <span className="pane__corner-dirty" title="저장되지 않은 변경 · Ctrl+S">
               ●
-            </div>
+            </span>
           )}
-          {pane.kind === 'md' && (
-            <div className="md-toggle">
-              <button
-                className={pane.mode !== 'edit' ? 'is-on' : ''}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  void setMdMode(pane.id, 'view');
-                }}
-              >
-                뷰어
-              </button>
-              <button
-                className={pane.mode === 'edit' ? 'is-on' : ''}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  void setMdMode(pane.id, 'edit');
-                }}
-              >
-                에디터
-              </button>
-            </div>
-          )}
-
-          {pane.kind !== 'image' && (
-          <div className="zoom">
-            <button
-              className="zoom__btn"
-              title="축소 · Ctrl+−"
-              onClick={(e) => {
-                e.stopPropagation();
-                void zoomBy(pane.id, -1);
-              }}
-            >
-              −
-            </button>
-            <button
-              className="zoom__pct"
-              title="100% 로 되돌리기"
-              onClick={(e) => {
-                e.stopPropagation();
-                void zoomReset(pane.id);
-              }}
-            >
-              {Math.round((pane.zoom / ZOOM_BASE) * 100)}%
-            </button>
-            <button
-              className="zoom__btn"
-              title="확대 · Ctrl++"
-              onClick={(e) => {
-                e.stopPropagation();
-                void zoomBy(pane.id, 1);
-              }}
-            >
-              ＋
-            </button>
-          </div>
-          )}
-
-          <button
-            className={`pane__icon${full ? ' pane__icon--on' : ''}`}
-            title={
-              full
-                ? '창 모드로 · Ctrl+Shift+F (제목줄 더블클릭)'
-                : '이 창만 전체화면 · Ctrl+Shift+F (제목줄 더블클릭)'
-            }
-            onClick={(e) => {
-              e.stopPropagation();
-              void toggleFull(pane.id);
-            }}
-          >
-            {full ? '⤡' : '⤢'}
-          </button>
-          <button className="pane__icon" title="창 메뉴" onClick={onCtx}>
-            ⋮
-          </button>
-          <button
-            className="pane__icon pane__icon--close"
-            title="닫기 · 빈 블럭으로"
-            onClick={(e) => {
-              e.stopPropagation();
-              requestClosePane(pane.id);
-            }}
-          >
-            ✕
-          </button>
         </div>
       )}
 

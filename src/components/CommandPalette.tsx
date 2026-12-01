@@ -25,6 +25,9 @@ export function CommandPalette() {
     if (!session || !snapshot) return [];
     const firstEmpty = session.panes.find((p) => p.kind === 'empty');
     const noRoom = () => store.flash('빈 블럭이 없습니다 — 창을 분할하세요');
+    const picked = session.panes.find((p) => p.id === store.sel && p.kind !== 'empty');
+    const noPick = () => store.flash('먼저 창을 클릭해 고르세요');
+    const anyShown = session.panes.some((p) => p.kind !== 'empty' && !p.headerHidden);
 
     const base: Action[] = [
       { icon: '⬍', label: '선택한 창 위·아래 분할', run: () => void store.splitSelected('topBottom') },
@@ -53,10 +56,34 @@ export function CommandPalette() {
         label: '빈 블럭에 새 파일 만들기… (md · txt)',
         run: () => (firstEmpty ? store.openNewFile(firstEmpty.id) : noRoom()),
       },
+      {
+        icon: '✎',
+        label: '고른 창 제목 바꾸기…',
+        run: () => (picked ? store.startRenamePane(picked.id) : noPick()),
+      },
+      {
+        icon: '▭',
+        label: picked?.headerHidden ? '고른 창 제목줄 보이기' : '고른 창 제목줄 숨기기',
+        run: () => (picked ? void store.setPaneHeader(picked.id, !picked.headerHidden) : noPick()),
+      },
+      {
+        icon: '▭',
+        label: anyShown ? '이 세션 모든 창 제목줄 숨기기' : '이 세션 모든 창 제목줄 보이기',
+        run: () => void store.setSessionHeaders(anyShown),
+      },
       { icon: '⚙', label: '세션 설정', shortcut: 'Ctrl+,', run: () => store.openSettings() },
       { icon: '⊞', label: '레이아웃 편집 모드', shortcut: 'Ctrl+E', run: () => store.toggleEdit() },
-      { icon: '◧', label: '사이드바 접기 / 펼치기', shortcut: 'Ctrl+B', run: () => store.toggleSidebar() },
+      {
+        icon: '▤',
+        label: snapshot.tabsOpen ? '세션 탭 줄 숨기기' : '세션 탭 줄 보이기',
+        shortcut: 'Ctrl+B',
+        run: () => store.toggleTabs(),
+      },
       { icon: '＋', label: '새 세션', shortcut: 'Ctrl+Shift+T', run: () => store.openNewSession() },
+      { icon: '→', label: '다음 세션', shortcut: 'Ctrl+Tab', run: () => store.cycleSession(1) },
+      { icon: '←', label: '이전 세션', shortcut: 'Ctrl+Shift+Tab', run: () => store.cycleSession(-1) },
+      { icon: '✕', label: '이 세션 삭제…', run: () => store.requestDeleteSession(session.id) },
+      { icon: '?', label: '단축키 보기', run: () => store.openHelp() },
       { icon: '↺', label: '스냅샷 초기화 후 다시 시작', run: () => void store.resetSnapshot() },
     ];
 
@@ -69,7 +96,7 @@ export function CommandPalette() {
       })),
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session, snapshot]);
+  }, [session, snapshot, store.sel]);
 
   const q = query.trim().toLowerCase();
   const filtered = actions.filter((a) => !q || a.label.toLowerCase().includes(q));

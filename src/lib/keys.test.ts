@@ -119,6 +119,30 @@ describe('appOwnsKey', () => {
     // Shift 없는 Ctrl+F 는 readline 의 커서 이동이라 셸의 것이다.
     expect(appOwnsKey({ ctrlKey: true, shiftKey: false, key: 'f' } as KeyboardEvent)).toBe(false);
   });
+
+  it('세션 전환(Ctrl+Tab · Ctrl+Shift+Tab)은 앱의 것 — 셸은 그냥 Tab 과 구분하지 못한다', () => {
+    expect(appOwnsKey(key({ key: 'Tab', ctrlKey: true }))).toBe(true);
+    expect(appOwnsKey(key({ key: 'Tab', ctrlKey: true, shiftKey: true }))).toBe(true);
+    // 그냥 Tab 은 셸의 완성이다.
+    expect(appOwnsKey(key({ key: 'Tab' }))).toBe(false);
+    expect(appOwnsKey(key({ key: 'Tab', shiftKey: true }))).toBe(false);
+  });
+
+  it('Alt+방향키는 옆 창으로 — AltGr(Ctrl+Alt)·Shift 가 섞이면 넘긴다', () => {
+    for (const k of ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown']) {
+      expect(appOwnsKey(key({ key: k, altKey: true }))).toBe(true);
+      expect(appOwnsKey(key({ key: k, altKey: true, ctrlKey: true }))).toBe(false);
+      expect(appOwnsKey(key({ key: k, altKey: true, shiftKey: true }))).toBe(false);
+      expect(appOwnsKey(key({ key: k }))).toBe(false);
+    }
+    // Alt+글자는 readline 의 단어 이동(Alt+B/F) — 셸의 것이다.
+    expect(appOwnsKey(key({ key: 'b', altKey: true }))).toBe(false);
+  });
+
+  it('AltGr(Ctrl+Alt)로 친 글자는 앱이 가져가지 않는다', () => {
+    expect(appOwnsKey(key({ key: 'p', ctrlKey: true, shiftKey: true, altKey: true }))).toBe(false);
+    expect(appOwnsKey(key({ key: '0', ctrlKey: true, altKey: true }))).toBe(false);
+  });
 });
 
 describe('imeStrayControl', () => {

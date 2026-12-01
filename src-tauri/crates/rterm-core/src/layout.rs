@@ -178,9 +178,12 @@ pub fn split(s: &mut Session, pane_id: &str, dir: SplitDir) -> Result<String, La
                 double_cols(s);
             }
             let p = s.pane(pane_id).ok_or(LayoutError::PaneNotFound)?;
-            let (r, c, rs, cs) = (p.r, p.c, p.rs, p.cs);
+            let (r, c, rs, cs, headless) = (p.r, p.c, p.rs, p.cs, p.header_hidden);
             let half = cs / 2;
-            let new_pane = Pane::empty(r, c + half, rs, cs - half);
+            let mut new_pane = Pane::empty(r, c + half, rs, cs - half);
+            // 제목줄을 숨겨 둔 창을 나눴다면 새 칸도 숨긴 채로 — 같은 자리를 넓게 쓰겠다는 뜻이다.
+            // 제목(`custom_title`)은 그 창의 것이라 물려주지 않는다.
+            new_pane.header_hidden = headless;
             let new_id = new_pane.id.clone();
             s.pane_mut(pane_id).expect("checked above").cs = half;
             s.panes.push(new_pane);
@@ -196,9 +199,10 @@ pub fn split(s: &mut Session, pane_id: &str, dir: SplitDir) -> Result<String, La
                 double_rows(s);
             }
             let p = s.pane(pane_id).ok_or(LayoutError::PaneNotFound)?;
-            let (r, c, rs, cs) = (p.r, p.c, p.rs, p.cs);
+            let (r, c, rs, cs, headless) = (p.r, p.c, p.rs, p.cs, p.header_hidden);
             let half = rs / 2;
-            let new_pane = Pane::empty(r + half, c, rs - half, cs);
+            let mut new_pane = Pane::empty(r + half, c, rs - half, cs);
+            new_pane.header_hidden = headless;
             let new_id = new_pane.id.clone();
             s.pane_mut(pane_id).expect("checked above").rs = half;
             s.panes.push(new_pane);

@@ -8,8 +8,9 @@
 //!
 //! 중요: 이 코어는 **수동 미러**다. `Event::PtyWrite`(DA 응답 등)는 xterm.js 가 이미
 //! 돌려주므로 여기서는 절대 PTY 로 되돌려 쓰지 않는다. 그랬다간 응답이 두 번 가서
-//! 입력 스트림이 깨진다. 여기서 건지는 것은 창 제목뿐이다.
+//! 입력 스트림이 깨진다. 여기서 건지는 것은 창 제목과 벨뿐이다.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use alacritty_terminal::event::{Event, EventListener};
@@ -53,13 +54,22 @@ impl Dimensions for TermSize {
     }
 }
 
-/// 창 제목만 건져 올리는 이벤트 리스너. 나머지 이벤트는 의도적으로 버린다.
+/// 창 제목과 벨만 건져 올리는 이벤트 리스너. 나머지 이벤트는 의도적으로 버린다.
 #[derive(Debug, Clone, Default)]
-pub struct TitleSink(Arc<Mutex<Option<String>>>);
+pub struct TitleSink {
+    title: Arc<Mutex<Option<String>>>,
+    /// 마지막으로 꺼내 간 뒤 벨(BEL)이 울렸는가.
+    bell: Arc<AtomicBool>,
+}
 
 impl TitleSink {
     pub fn take(&self) -> Option<String> {
-        self.0.lock().ok().and_then(|mut g| g.take())
+        self.title.lock().ok().and_then(|mut g| g.take())
+    }
+
+    /// 벨이 울렸으면 `true` 를 한 번 돌려주고 지운다.
+    pub fn take_bell(&self) -> bool {
+        self.bell.swap(false, Ordering::Relaxed)
     }
 }
 
@@ -67,15 +77,17 @@ impl EventListener for TitleSink {
     fn send_event(&self, event: Event) {
         match event {
             Event::Title(t) => {
-                if let Ok(mut g) = self.0.lock() {
+                if let Ok(mut g) = self.title.lock() {
                     *g = Some(t);
                 }
             }
             Event::ResetTitle => {
-                if let Ok(mut g) = self.0.lock() {
+                if let Ok(mut g) = self.title.lock() {
                     *g = None;
                 }
             }
+            // OSC 를 끝맺는 BEL 은 파서가 종결자로 먹으므로 여기 오지 않는다 — 진짜 벨만 온다.
+            Event::Bell => self.bell.store(true, Ordering::Relaxed),
             // PtyWrite 는 xterm.js 가, OSC 52(ClipboardStore/Load) 는 웹뷰의 ClipboardAddon 이
             // 처리한다. 여기서 응답하면 중복이 된다.
             _ => {}
@@ -129,6 +141,11 @@ impl TermCore {
     /// 셸이 OSC 로 설정한 창 제목을 한 번 꺼내 간다 (읽으면 비워진다).
     pub fn take_title(&self) -> Option<String> {
         self.titles.take()
+    }
+
+    /// 마지막으로 꺼내 간 뒤 벨이 울렸는가 (읽으면 비워진다).
+    pub fn take_bell(&self) -> bool {
+        self.titles.take_bell()
     }
 
     /// 지금 대체 화면(`vim`·`claude`·`codex` 의 UI)인가.
@@ -511,6 +528,18 @@ mod tests {
         t.feed(b"\x1b]0;my title\x07");
         assert_eq!(t.take_title().as_deref(), Some("my title"));
         assert_eq!(t.take_title(), None, "읽고 나면 비워진다");
+    }
+
+    #[test]
+    fn a_bell_is_captured_once_but_an_osc_terminator_is_not_a_bell() {
+        let mut t = core();
+        // cmd·WSL 의 폴더 마커는 BEL 로 끝난다 — 프롬프트마다 벨이 울린 것으로 읽으면 안 된다.
+        t.feed(b"\x1b]9;9;C:\\work\x07\x1b]0;pwsh\x07");
+        assert!(!t.take_bell(), "OSC 종결자는 벨이 아니다");
+
+        t.feed(b"done\x07");
+        assert!(t.take_bell());
+        assert!(!t.take_bell(), "읽고 나면 비워진다");
     }
 
     #[test]

@@ -21,8 +21,10 @@ pub struct Snapshot {
     pub version: u32,
     pub sessions: Vec<Session>,
     pub active_id: String,
-    #[serde(default = "default_true")]
-    pub sidebar_open: bool,
+    /// 위쪽 세션 탭 줄을 보이는가. 예전 이름(`sidebarOpen`, 왼쪽 사이드바 시절)으로 적힌 스냅샷도
+    /// 그대로 읽는다 — 그때 펼쳐 두었으면 탭 줄도 보인다.
+    #[serde(default = "default_true", alias = "sidebarOpen")]
+    pub tabs_open: bool,
     /// 마지막 기록 시각(UNIX 초). 표시 형식은 프론트엔드가 로컬 시간대로 정한다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub saved_at_epoch: Option<u64>,
@@ -62,7 +64,7 @@ impl Snapshot {
             version: SNAPSHOT_VERSION,
             active_id: session.id.clone(),
             sessions: vec![session],
-            sidebar_open: true,
+            tabs_open: true,
             saved_at_epoch: None,
             restored: false,
         }
@@ -130,5 +132,17 @@ impl Snapshot {
     pub fn active_mut(&mut self) -> Option<&mut Session> {
         let id = self.active_id.clone();
         self.session_mut(&id)
+    }
+
+    /// 세션을 탭 순서의 `to` 자리로 옮긴다(탭 끌어 놓기). 범위를 넘는 `to` 는 맨 끝으로 본다.
+    /// 그 세션이 없으면 `false` — 아무것도 바꾸지 않는다.
+    pub fn move_session(&mut self, id: &str, to: usize) -> bool {
+        let Some(from) = self.sessions.iter().position(|s| s.id == id) else {
+            return false;
+        };
+        let session = self.sessions.remove(from);
+        let to = to.min(self.sessions.len());
+        self.sessions.insert(to, session);
+        true
     }
 }

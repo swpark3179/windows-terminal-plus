@@ -231,6 +231,17 @@ pub struct Pane {
     /// 저장되지 않은 편집이 있는지.
     #[serde(default)]
     pub dirty: bool,
+
+    /// 사용자가 붙인 창 제목. 없으면 제목줄이 터미널은 지금 폴더(pwd), 파일은 파일 이름을 보여 준다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_title: Option<String>,
+    /// 이 창의 제목줄을 숨겼는가. 기본은 보인다.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub header_hidden: bool,
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 impl Pane {
@@ -254,6 +265,8 @@ impl Pane {
             mode: None,
             image_zoom: None,
             dirty: false,
+            custom_title: None,
+            header_hidden: false,
         }
     }
 
@@ -280,7 +293,7 @@ pub struct Session {
     /// `ssh` 셸일 때의 접속 대상. 비어 있으면 스폰하지 않는다.
     #[serde(default)]
     pub ssh_host: String,
-    /// 사이드바 색상 dot 인덱스.
+    /// 세션 탭의 색상 dot 인덱스.
     #[serde(default)]
     pub color: usize,
     #[serde(default)]
@@ -290,7 +303,7 @@ pub struct Session {
     /// 지금 이 세션을 혼자 채우고 있는 창. `None` 이면 평소의 격자 배치.
     ///
     /// 창 하나만 세션 영역 가득 보여 주는 "전체화면" 상태다. 격자는 그대로 남아 있어서
-    /// 창 모드로 돌아오면 배치가 그대로 살아난다. 뷰 모드지만 사이드바 접힘이나 마크다운
+    /// 창 모드로 돌아오면 배치가 그대로 살아난다. 뷰 모드지만 탭 줄 숨김이나 마크다운
     /// 뷰어/에디터처럼 스냅샷에 남겨 다음 실행에서도 이어지게 한다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub full_pane_id: Option<String>,

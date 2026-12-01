@@ -28,7 +28,10 @@ vi.mock('@tauri-apps/api/webview', () => ({
   getCurrentWebview: () => ({ onDragDropEvent: () => Promise.resolve(() => {}) }),
 }));
 
-vi.mock('@tauri-apps/api/event', () => ({ listen: () => Promise.resolve(() => {}) }));
+vi.mock('@tauri-apps/api/event', async () => {
+  const { fakeListen } = await import('./test/backend');
+  return { listen: fakeListen };
+});
 vi.mock('@tauri-apps/plugin-dialog', () => ({ open: () => Promise.resolve(null) }));
 
 // jsdom 에는 캔버스/WebGL 이 없으므로 xterm 은 통째로 스텁으로 바꾼다.
@@ -60,14 +63,18 @@ import {
   NEW_TERM_PANE,
   SPLIT_PANE,
   TERM_CWD,
+  SECOND_SESSION,
+  SECOND_TERM_PANE,
   TERM_PANE,
   TEXT_PANE,
   backend,
+  emitEvent,
   makeDirtySnapshot,
   makeSnapshot,
   requestWindowClose,
   resetBackend,
   withSplitTerminal,
+  withTwoSessions,
 } from './test/backend';
 
 /** 스토어를 초기 상태로 되돌린다 (모듈 단위 싱글턴이라 테스트마다 필요). */
@@ -94,14 +101,20 @@ function resetStore() {
     confirm: null,
     resizeDraft: null,
     liveTitles: {},
+    liveCwds: {},
+    attention: {},
+    renamingPane: null,
+    renamingSession: null,
+    sessionList: null,
+    help: false,
     query: '',
   });
 }
 
 const paneEl = (id: string) => document.querySelector(`[data-pane="${id}"]`) as HTMLElement;
 
-/** 부팅이 끝나 껍데기가 그려질 때까지 기다린다 (타이틀바 문구는 화면에 하나뿐). */
-const waitForBoot = () => screen.findByText('통합 AI 터미널 · Rust');
+/** 부팅이 끝나 껍데기가 그려질 때까지 기다린다 (타이틀바의 앱 이름은 화면에 하나뿐). */
+const waitForBoot = () => screen.findByText('Terminal++');
 
 /** 편집 모드 + 줄 병합 조작을 켠 상태로 앱을 띄운다. */
 async function renderInMergeMode() {
@@ -134,12 +147,16 @@ describe('앱 껍데기', () => {
     render(<App />);
     await waitForBoot();
 
-    // 세션 이름은 사이드바와 세션 헤더 양쪽에 나온다.
-    expect(document.querySelector('.session-head__name')?.textContent).toBe('rterm · main');
-    expect(document.querySelector('.session-row__name')?.textContent).toBe('rterm · main');
-    expect(screen.getByText('세션')).toBeInTheDocument();
+    // 세션 이름은 위쪽 탭과 타이틀바(지금 세션) 양쪽에 나온다.
+    expect(document.querySelector('.tab--active .tab__name')?.textContent).toBe('rterm · main');
+    expect(document.querySelector('.titlebar__crumb-name')?.textContent).toBe('rterm · main');
+    expect(screen.getByRole('tablist', { name: '세션' })).toBeInTheDocument();
     expect(screen.getByText('명령 팔레트 Ctrl+Shift+P')).toBeInTheDocument();
-    expect(screen.getByText('⊞ 레이아웃 편집')).toBeInTheDocument();
+    // 세션 조작은 타이틀바에 있다 (예전 세션 헤더 줄).
+    expect(screen.getByLabelText('레이아웃 편집')).toBeInTheDocument();
+    expect(screen.getByLabelText('전체화면')).toBeInTheDocument();
+    // 예전 사이드바 · 세션 헤더는 없다.
+    expect(document.querySelector('.sidebar, .rail, .session-head')).toBeNull();
     // 상태바
     expect(screen.getByText(/창 1 · 빈 블럭 1 · grid 2×1/)).toBeInTheDocument();
   });
@@ -300,20 +317,29 @@ describe('새 세션', () => {
     expect(backend.calls).not.toContain('session_create');
   });
 
-  it('사이드바가 접혀 있어도 ＋ 로 세션을 더 만들 수 있다', async () => {
+  it('탭 줄을 숨겨도 세션을 더 만들고, 타이틀바에서 세션 목록을 연다', async () => {
     render(<App />);
     await waitForBoot();
 
-    // Ctrl+B 로 접으면 40px 레일만 남는다.
+    // Ctrl+B 로 숨기면 탭 줄이 통째로 사라지고, 그 상태가 스냅샷에 남는다.
     fireEvent.keyDown(window, { key: 'b', ctrlKey: true });
-    await waitFor(() => expect(document.querySelector('.rail')).toBeTruthy());
-    expect(document.querySelector('.sidebar')).toBeNull();
+    await waitFor(() => expect(document.querySelector('.tabs')).toBeNull());
+    expect(backend.lastArgs('set_tabs_open')).toEqual({ open: false });
 
-    const plus = within(document.querySelector('.rail') as HTMLElement).getByLabelText('새 세션');
-    fireEvent.click(plus);
+    // 지금 세션은 타이틀바에 남고, 누르면 세션 목록이 뜬다.
+    fireEvent.click(document.querySelector('.titlebar__crumb') as HTMLElement);
+    expect(screen.getByLabelText('세션 검색')).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(useStore.getState().sessionList).toBeNull();
+
+    fireEvent.keyDown(window, { key: 'T', ctrlKey: true, shiftKey: true });
     fireEvent.keyDown(nameInput(), { key: 'Enter' });
-
     await expectFullTerminalSession();
+
+    // 다시 Ctrl+B — 탭 줄이 돌아온다.
+    fireEvent.keyDown(window, { key: 'b', ctrlKey: true });
+    await waitFor(() => expect(document.querySelector('.tabs')).toBeTruthy());
+    expect(within(document.querySelector('.tabs') as HTMLElement).getByLabelText('새 세션')).toBeTruthy();
   });
 
   it('Ctrl+Shift+T 는 터미널 안에서도 이름 묻는 창을 연다', async () => {
@@ -613,20 +639,18 @@ describe('전체화면', () => {
     expect(document.querySelector('.stage--full')).toBeNull();
   });
 
-  it('세션 헤더 버튼도 같은 토글이다 — 전체화면이 되면 그 바까지 창이 덮는다', async () => {
+  it('타이틀바 버튼도 같은 토글이다 — 전체화면에서도 남아 창 모드로 돌아가는 길이 된다', async () => {
     render(<App />);
     await waitForBoot();
 
     // 창이 하나뿐이면 고르지 않아도 그 창이 대상이 된다.
-    fireEvent.click(screen.getByText('⤢ 전체화면'));
+    fireEvent.click(screen.getByLabelText('전체화면'));
+    await waitFor(() => expect(backend.lastArgs('pane_set_full')).toMatchObject({ paneId: TERM_PANE }));
 
-    // 세션 헤더 자체가 사라진다 — 고른 창이 이 바까지 감싸는 전체화면이라서다.
-    await waitFor(() => expect(document.querySelector('.session-head')).toBeNull());
-    expect(backend.lastArgs('pane_set_full')).toMatchObject({ paneId: TERM_PANE });
-
-    // 돌아가는 길은 창 제목줄의 토글(⤡)이나 Ctrl+Shift+F 뿐이다.
-    fireEvent.click(fullButton());
-    await waitFor(() => expect(screen.getByText('⤢ 전체화면')).toBeInTheDocument());
+    // 버튼은 그대로 남아 '창 모드' 로 바뀐다.
+    fireEvent.click(await screen.findByLabelText('창 모드'));
+    await waitFor(() => expect(backend.lastArgs('pane_set_full')).toMatchObject({ paneId: null }));
+    await waitFor(() => expect(screen.getByLabelText('전체화면')).toBeInTheDocument());
   });
 
   it('Ctrl+E 로 레이아웃 편집을 켜면 격자가 보이도록 창 모드로 돌아간다', async () => {
@@ -636,7 +660,7 @@ describe('전체화면', () => {
     fireEvent.click(fullButton());
     await waitFor(() => expect(paneEl(EMPTY_PANE)).toHaveClass('pane--behind'));
 
-    // 세션 헤더가 숨어 있어도 단축키는 그대로 듣는다.
+    // 전체화면이어도 단축키는 그대로 듣는다.
     fireEvent.keyDown(window, { key: 'e', ctrlKey: true });
 
     await waitFor(() => expect(backend.lastArgs('pane_set_full')).toMatchObject({ paneId: null }));
@@ -950,5 +974,163 @@ describe('AI 를 대신 다시 띄울 때', () => {
     await waitForBoot();
 
     expect(await within(paneEl(TERM_PANE)).findByText('↻ claude 이어가는 중')).toBeInTheDocument();
+  });
+});
+
+describe('창 제목줄 — 지금 폴더 · 사용자 제목 · 숨김', () => {
+  const main = () => paneEl(TERM_PANE).querySelector('.pane__title-main') as HTMLElement;
+
+  it('셸이 폴더를 알려 주면 제목줄이 그 폴더를 보여 준다 — 홈은 ~ 로, 마지막 폴더는 굵게', async () => {
+    render(<App />);
+    await waitForBoot();
+
+    act(() => emitEvent('pty://cwd', { paneId: TERM_PANE, cwd: 'C:/Users/tester/work/rterm' }));
+
+    await waitFor(() => expect(main().textContent).toBe('~/work/rterm'));
+    expect(main().querySelector('.pane__leaf')?.textContent).toBe('rterm');
+    expect(paneEl(TERM_PANE).querySelector('.pane__title')?.getAttribute('title')).toBe(
+      'C:/Users/tester/work/rterm',
+    );
+
+    // 셸 제목은 폴더가 말하지 않는 것이 있을 때만 흐리게 덧붙는다.
+    act(() => lastTerminal().emitTitle('✳ 테스트 고치는 중'));
+    await waitFor(() =>
+      expect(paneEl(TERM_PANE).querySelector('.pane__sub')?.textContent).toBe('✳ 테스트 고치는 중'),
+    );
+  });
+
+  it('우클릭 메뉴의 제목 바꾸기 — 제자리에서 고치고 엔터로 확정한다', async () => {
+    render(<App />);
+    await waitForBoot();
+
+    fireEvent.contextMenu(paneEl(TERM_PANE));
+    fireEvent.click(screen.getByText('제목 바꾸기…'));
+    const input = within(paneEl(TERM_PANE)).getByLabelText('창 제목') as HTMLInputElement;
+    expect(document.activeElement).toBe(input);
+
+    fireEvent.change(input, { target: { value: 'API 서버' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+
+    await waitFor(() =>
+      expect(backend.lastArgs('pane_set_custom_title')).toMatchObject({ paneId: TERM_PANE, title: 'API 서버' }),
+    );
+    await waitFor(() => expect(main().textContent).toBe('API 서버'));
+  });
+
+  it('비운 채 확정하면 기본 표시로 돌아간다 · Esc 는 아무것도 바꾸지 않는다', async () => {
+    const snap = makeSnapshot();
+    snap.sessions[0].panes[0].customTitle = '빌드';
+    backend.snapshot = snap;
+    render(<App />);
+    await waitForBoot();
+
+    act(() => useStore.getState().startRenamePane(TERM_PANE));
+    let input = within(paneEl(TERM_PANE)).getByLabelText('창 제목');
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(backend.calls).not.toContain('pane_set_custom_title');
+    expect(main().textContent).toBe('빌드');
+
+    act(() => useStore.getState().startRenamePane(TERM_PANE));
+    input = within(paneEl(TERM_PANE)).getByLabelText('창 제목');
+    fireEvent.change(input, { target: { value: '   ' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() =>
+      expect(backend.lastArgs('pane_set_custom_title')).toMatchObject({ paneId: TERM_PANE, title: null }),
+    );
+    await waitFor(() => expect(main().textContent).toBe('pwsh · 새 터미널'));
+  });
+
+  it('제목줄을 숨기면 테두리만 남고, 메뉴에서 다시 켠다', async () => {
+    render(<App />);
+    await waitForBoot();
+
+    fireEvent.contextMenu(paneEl(TERM_PANE));
+    fireEvent.click(screen.getByText('제목줄 숨기기'));
+
+    await waitFor(() => expect(paneEl(TERM_PANE).querySelector('.pane__head')).toBeNull());
+    expect(paneEl(TERM_PANE)).toHaveClass('pane--headless');
+    expect(backend.lastArgs('pane_set_header_hidden')).toMatchObject({ paneId: TERM_PANE, hidden: true });
+
+    // 고른 창 표시는 테두리로 옮겨 간다.
+    fireEvent.mouseDown(paneEl(TERM_PANE));
+    expect(paneEl(TERM_PANE)).toHaveClass('pane--selected');
+
+    fireEvent.contextMenu(paneEl(TERM_PANE));
+    fireEvent.click(screen.getByText('제목줄 보이기'));
+    await waitFor(() => expect(paneEl(TERM_PANE).querySelector('.pane__head')).toBeTruthy());
+  });
+
+  it('숨긴 창에서 제목 바꾸기를 고르면 제목줄을 다시 켜고 고친다', async () => {
+    const snap = makeSnapshot();
+    snap.sessions[0].panes[0].headerHidden = true;
+    backend.snapshot = snap;
+    render(<App />);
+    await waitForBoot();
+
+    fireEvent.contextMenu(paneEl(TERM_PANE));
+    fireEvent.click(screen.getByText('제목 바꾸기…'));
+
+    await waitFor(() => expect(within(paneEl(TERM_PANE)).getByLabelText('창 제목')).toBeInTheDocument());
+    expect(backend.lastArgs('pane_set_header_hidden')).toMatchObject({ hidden: false });
+  });
+});
+
+describe('키보드로 옮겨 다니기', () => {
+  it('Alt+방향키로 옆 창을 고른다 — 터미널 안에서도', async () => {
+    render(<App />);
+    await waitForBoot();
+    act(() => useStore.setState({ sel: TERM_PANE }));
+
+    // 터미널이 포커스를 쥐고 있어도 앱이 가져가는 조합이다.
+    const hidden = document.createElement('textarea');
+    paneEl(TERM_PANE).querySelector('.term-body')!.appendChild(hidden);
+    hidden.focus();
+
+    fireEvent.keyDown(window, { key: 'ArrowRight', altKey: true });
+    expect(useStore.getState().sel).toBe(EMPTY_PANE);
+    fireEvent.keyDown(window, { key: 'ArrowRight', altKey: true });
+    expect(useStore.getState().sel).toBe(EMPTY_PANE);
+    fireEvent.keyDown(window, { key: 'ArrowLeft', altKey: true });
+    expect(useStore.getState().sel).toBe(TERM_PANE);
+
+    // AltGr(Ctrl+Alt)는 그 자판의 문자 입력이라 넘긴다.
+    fireEvent.keyDown(window, { key: 'ArrowRight', altKey: true, ctrlKey: true });
+    expect(useStore.getState().sel).toBe(TERM_PANE);
+  });
+
+  it('Ctrl+Tab · Ctrl+Shift+Tab 으로 세션을 오간다 — 끝에서는 돌아 나온다', async () => {
+    backend.snapshot = withTwoSessions();
+    render(<App />);
+    await waitForBoot();
+
+    fireEvent.keyDown(window, { key: 'Tab', ctrlKey: true });
+    await waitFor(() => expect(useStore.getState().snapshot?.activeId).toBe(SECOND_SESSION));
+    fireEvent.keyDown(window, { key: 'Tab', ctrlKey: true });
+    await waitFor(() => expect(useStore.getState().snapshot?.activeId).toBe('ses_test'));
+    fireEvent.keyDown(window, { key: 'Tab', ctrlKey: true, shiftKey: true });
+    await waitFor(() => expect(useStore.getState().snapshot?.activeId).toBe(SECOND_SESSION));
+  });
+});
+
+describe('보지 않는 세션의 알림', () => {
+  it('다른 세션 터미널의 벨은 그 탭에 점을 찍고, 그 세션으로 가면 지운다', async () => {
+    backend.snapshot = withTwoSessions();
+    render(<App />);
+    await waitForBoot();
+
+    const tab = () => document.querySelector(`[data-session="${SECOND_SESSION}"]`) as HTMLElement;
+    act(() => emitEvent('pty://bell', { paneId: SECOND_TERM_PANE }));
+    await waitFor(() => expect(tab().querySelector('.tab__alert')).toBeTruthy());
+    // 타이틀바에도 — 탭 줄을 숨겨 두었을 때의 유일한 표시다.
+    expect(document.querySelector('.titlebar__crumb .tab__alert')).toBeTruthy();
+
+    // 지금 보고 있는 세션의 벨은 화면이 직접 알리므로 점을 찍지 않는다.
+    act(() => emitEvent('pty://bell', { paneId: TERM_PANE }));
+    expect(useStore.getState().attention.ses_test).toBeUndefined();
+
+    fireEvent.mouseDown(tab(), { button: 0 });
+    fireEvent.mouseUp(window);
+    await waitFor(() => expect(useStore.getState().snapshot?.activeId).toBe(SECOND_SESSION));
+    expect(tab().querySelector('.tab__alert')).toBeNull();
   });
 });

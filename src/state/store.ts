@@ -5,17 +5,22 @@
  * 2. 나머지 — 선택·드래그·모달처럼 화면에만 사는 값.
  */
 
+import { listen } from '@tauri-apps/api/event';
 import { create } from 'zustand';
 import * as api from '../ipc/bridge';
 import { captureLayout, shakePanes } from '../lib/layoutMotion';
 import { loadPrefs, savePrefs } from '../lib/mdView';
+import { focusPaneContent, neighborPane } from '../lib/paneNav';
 import type {
   AiKind,
   MdMode,
   MdPrefs,
   MergeVerdict,
+  NavDir,
   NewFileKind,
   Pane,
+  PtyBellEvent,
+  PtyCwdEvent,
   Session,
   Snapshot,
   SplitDir,
@@ -23,16 +28,22 @@ import type {
 } from './types';
 import { ZOOM_BASE, ZOOM_MAX, ZOOM_MIN } from './types';
 
-/** 저장하지 않은 변경이 있을 때 띄우는 3지선다. */
+/**
+ * 진행하기 전에 묻는 창.
+ *
+ * 저장하지 않은 변경이 있으면 3지선다(저장 후 진행 · 버리고 진행 · 취소), `discard*` 가 없으면
+ * 2지선다(진행 · 취소)다. `danger` 면 진행 버튼이 되돌릴 수 없는 일이라는 색을 띤다.
+ */
 export interface ConfirmRequest {
   title: string;
   message: string;
   /** 부제 — 대상 파일 이름 등. */
   detail?: string;
   saveLabel: string;
-  discardLabel: string;
   onSave: () => Promise<void> | void;
-  onDiscard: () => Promise<void> | void;
+  discardLabel?: string;
+  onDiscard?: () => Promise<void> | void;
+  danger?: boolean;
 }
 
 export type ContextTarget =
@@ -87,6 +98,21 @@ interface AppState {
    */
   liveTitles: Record<string, string>;
   /**
+   * 셸이 방금 알려 준 창별 작업 폴더(`pty://cwd`). 창 제목줄이 이것을 먼저 쓰고, 없으면 스냅샷의
+   * `pane.cwd`(명령이 오갈 때 Rust 가 맞춰 둔 값)를 쓴다. 제목처럼 세션을 오가는 동안 지우지 않는다.
+   */
+  liveCwds: Record<string, string>;
+  /** 보지 않는 동안 벨·알림이 온 세션 — 그 탭에 점이 찍힌다. 그 세션으로 가면 지워진다. */
+  attention: Record<string, true>;
+  /** 제목을 고치는 중인 창. */
+  renamingPane: string | null;
+  /** 탭에서 이름을 고치는 중인 세션. */
+  renamingSession: string | null;
+  /** 세션 목록 드롭다운이 뜬 자리 (탭 줄의 `⌄` · 타이틀바 크럼). */
+  sessionList: { x: number; y: number } | null;
+  /** 단축키 도움말. */
+  help: boolean;
+  /**
    * 우클릭 메뉴·편집 막대의 분할 항목에 마우스를 올린 동안 — 그 창 위에 새로 생길 칸을 미리 보여 준다.
    */
   splitPreview: { paneId: string; dir: SplitDir } | null;
@@ -105,9 +131,12 @@ interface AppState {
   clearToast: () => void;
 
   setQuery: (q: string) => void;
-  toggleSidebar: () => void;
+  /** 위쪽 세션 탭 줄 숨기기 · 보이기 (Ctrl+B). */
+  toggleTabs: () => void;
   toggleEdit: () => void;
   selectPane: (id: string) => void;
+  /** Alt+방향키 — 고른 창의 옆 창을 고르고 그 안에 포커스를 준다. */
+  focusNeighbor: (dir: NavDir) => void;
 
   splitSelected: (dir: SplitDir) => Promise<void>;
   splitPane: (paneId: string, dir: SplitDir) => Promise<void>;
@@ -142,6 +171,14 @@ interface AppState {
   savePane: (paneId: string) => Promise<void>;
   /** 이 터미널이 서 있는 폴더를 파일 탐색기로 연다. */
   revealCwd: (paneId: string) => Promise<void>;
+  /** 창 제목을 제자리에서 고치기 시작한다. 제목줄을 숨겨 두었으면 다시 켠다. */
+  startRenamePane: (paneId: string) => void;
+  cancelRenamePane: () => void;
+  /** 창 제목을 바꾼다. `null`·빈 값이면 기본 표시(pwd · 파일 이름)로. */
+  renamePane: (paneId: string, title: string | null) => Promise<void>;
+  setPaneHeader: (paneId: string, hidden: boolean) => Promise<void>;
+  /** 이 세션의 모든 창 제목줄을 한꺼번에. */
+  setSessionHeaders: (hidden: boolean) => Promise<void>;
 
   /** 세션 이름을 묻는 창을 연다. 세션은 이름을 받은 뒤에 만들어진다. */
   openNewSession: () => void;
@@ -149,8 +186,22 @@ interface AppState {
   /** 이름을 받아 세션을 만든다. 성공하면 `true`. */
   createSession: (name: string) => Promise<boolean>;
   activateSession: (id: string) => Promise<void>;
+  /** 탭 순서대로 다음(+1)·이전(-1) 세션으로 (Ctrl+Tab · Ctrl+Shift+Tab). 끝에서는 돌아 나온다. */
+  cycleSession: (delta: number) => void;
   duplicateSession: (id: string) => Promise<void>;
+  /**
+   * 세션을 닫겠다는 요청 — 저장하지 않은 파일이 있거나 터미널이 돌고 있으면 먼저 묻는다.
+   * 탭의 ✕ · 가운데 클릭 · 우클릭 메뉴가 모두 이 길로 온다.
+   */
+  requestDeleteSession: (id: string) => void;
   deleteSession: (id: string) => Promise<void>;
+  /** 그 세션의 편집 중인 파일을 저장한다. 하나라도 실패하면 `false`. */
+  saveSessionDirty: (sessionId: string) => Promise<boolean>;
+  startRenameSession: (id: string) => void;
+  cancelRenameSession: () => void;
+  renameSession: (id: string, name: string) => Promise<void>;
+  /** 탭을 끌어 놓은 자리로 옮긴다. */
+  moveSession: (id: string, toIndex: number) => Promise<void>;
   patchSession: (patch: Parameters<typeof api.updateSession>[1]) => Promise<void>;
   resetSnapshot: () => Promise<void>;
 
@@ -174,6 +225,13 @@ interface AppState {
   clearLiveTitle: (paneId: string) => void;
   setSplitPreview: (preview: { paneId: string; dir: SplitDir } | null) => void;
   setResuming: (paneId: string, kind: AiKind | null) => void;
+  setLiveCwd: (paneId: string, cwd: string) => void;
+  /** 이 창이 속한 세션이 지금 보이지 않으면 그 탭에 점을 찍는다. */
+  markAttention: (paneId: string) => void;
+  openSessionList: (at: { x: number; y: number }) => void;
+  closeSessionList: () => void;
+  openHelp: () => void;
+  closeHelp: () => void;
   resetTrackWeights: () => Promise<void>;
   closeOverlays: () => void;
 }
@@ -188,6 +246,18 @@ async function guard(run: () => Promise<void>, flash: (m: string) => void) {
 }
 
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
+
+/** `pty://cwd` · `pty://bell` 을 한 번만 듣는다 (부팅이 다시 불려도 겹쳐 붙지 않게). */
+let listening: Promise<void> | null = null;
+
+/** 스냅샷에서 사라진 창·세션 몫을 걷어낸다. 바뀐 것이 없으면 같은 객체를 돌려준다. */
+function prune<T>(map: Record<string, T>, keep: Set<string>): Record<string, T> {
+  const stale = Object.keys(map).filter((id) => !keep.has(id));
+  if (stale.length === 0) return map;
+  const next = { ...map };
+  for (const id of stale) delete next[id];
+  return next;
+}
 
 export const useStore = create<AppState>((set, get) => ({
   snapshot: null,
@@ -218,11 +288,27 @@ export const useStore = create<AppState>((set, get) => ({
   confirm: null,
   resizeDraft: null,
   liveTitles: {},
+  liveCwds: {},
+  attention: {},
+  renamingPane: null,
+  renamingSession: null,
+  sessionList: null,
+  help: false,
   splitPreview: null,
   resuming: {},
   mdPrefs: loadPrefs(),
 
   boot: async () => {
+    // 터미널이 그려지기(= 셸이 뜨기) **전에** 듣기 시작해야 첫 프롬프트의 폴더를 놓치지 않는다.
+    // 놓쳐도 다음 명령이 돌려주는 스냅샷의 `pane.cwd` 가 메우지만, 그때까지 제목줄이 낡는다.
+    listening ??= Promise.all([
+      listen<PtyCwdEvent>('pty://cwd', (e) => get().setLiveCwd(e.payload.paneId, e.payload.cwd)),
+      listen<PtyBellEvent>('pty://bell', (e) => get().markAttention(e.payload.paneId)),
+    ])
+      .then(() => undefined)
+      .catch(() => undefined);
+    await listening;
+
     const boot = await api.bootApp();
     set({
       snapshot: boot.snapshot,
@@ -250,14 +336,19 @@ export const useStore = create<AppState>((set, get) => ({
     // 갈아 끼우기 직전의 창 자리 — 그려진 뒤 `PaneGrid` 가 무엇이 어디로 갔는지 이어 보여 준다.
     captureLayout(get().snapshot?.activeId);
     set((s) => {
-      // 스냅샷에서 사라진 창의 제목은 함께 잊는다 — 세션 삭제·병합·스냅샷 초기화가 모두
+      // 스냅샷에서 사라진 창의 제목·폴더는 함께 잊는다 — 세션 삭제·병합·스냅샷 초기화가 모두
       // 여기를 지나므로, 각자 지우게 하는 것보다 한 곳에서 훑는 것이 새지 않는다.
       const ids = new Set(snapshot.sessions.flatMap((x) => x.panes.map((p) => p.id)));
-      const stale = Object.keys(s.liveTitles).filter((id) => !ids.has(id));
-      if (stale.length === 0) return { snapshot };
-      const liveTitles = { ...s.liveTitles };
-      for (const id of stale) delete liveTitles[id];
-      return { snapshot, liveTitles };
+      const sessions = new Set(snapshot.sessions.map((x) => x.id));
+      return {
+        snapshot,
+        liveTitles: prune(s.liveTitles, ids),
+        liveCwds: prune(s.liveCwds, ids),
+        attention: prune(s.attention, sessions),
+        renamingPane: s.renamingPane && ids.has(s.renamingPane) ? s.renamingPane : null,
+        renamingSession:
+          s.renamingSession && sessions.has(s.renamingSession) ? s.renamingSession : null,
+      };
     });
   },
 
@@ -271,12 +362,12 @@ export const useStore = create<AppState>((set, get) => ({
 
   setQuery: (query) => set({ query }),
 
-  toggleSidebar: () => {
+  toggleTabs: () => {
     const snapshot = get().snapshot;
     if (!snapshot) return;
-    const sidebarOpen = !snapshot.sidebarOpen;
-    set({ snapshot: { ...snapshot, sidebarOpen } });
-    void api.setSidebarOpen(sidebarOpen);
+    const tabsOpen = !snapshot.tabsOpen;
+    set({ snapshot: { ...snapshot, tabsOpen }, sessionList: null });
+    void api.setTabsOpen(tabsOpen);
   },
 
   toggleEdit: () => {
@@ -295,6 +386,21 @@ export const useStore = create<AppState>((set, get) => ({
   },
 
   selectPane: (sel) => set({ sel }),
+
+  focusNeighbor: (dir) => {
+    const { snapshot, sel } = get();
+    const session = activeSession(snapshot);
+    // 전체화면이면 옆 창이 보이지 않는다 — 고른 창만 바뀌면 무엇이 일어났는지 알 수 없다.
+    if (!session || fullPane(session)) return;
+    const from = session.panes.find((p) => p.id === sel);
+    // 아직 아무것도 고르지 않았으면 왼쪽 위 창에서 시작한다.
+    const next = from
+      ? neighborPane(session.panes, from.id, dir)
+      : [...session.panes].sort((a, b) => a.r - b.r || a.c - b.c)[0];
+    if (!next) return;
+    set({ sel: next.id });
+    focusPaneContent(next.id);
+  },
 
   splitSelected: async (dir) => {
     const { sel, flash } = get();
@@ -612,7 +718,49 @@ export const useStore = create<AppState>((set, get) => ({
     }, flash);
   },
 
-  openNewSession: () => set({ newSession: true, ctx: null, palette: false }),
+  startRenamePane: (paneId) => {
+    const pane = activePanes(get().snapshot).find((p) => p.id === paneId);
+    if (!pane || pane.kind === 'empty') return;
+    // 제목은 제목줄에서 고친다 — 숨겨 두었으면 다시 켠다.
+    if (pane.headerHidden) void get().setPaneHeader(paneId, false);
+    set({ renamingPane: paneId, sel: paneId, ctx: null });
+  },
+
+  cancelRenamePane: () => set({ renamingPane: null }),
+
+  renamePane: async (paneId, title) => {
+    const { snapshot, flash, apply } = get();
+    set({ renamingPane: null });
+    if (!snapshot) return;
+    const pane = activePanes(snapshot).find((p) => p.id === paneId);
+    if (!pane) return;
+    const next = title?.trim() || null;
+    if (next === (pane.customTitle ?? null)) return;
+    await guard(async () => {
+      apply(await api.setPaneCustomTitle(snapshot.activeId, paneId, next));
+      if (!next) flash(pane.kind === 'term' ? '창 제목 · 지금 폴더로 되돌림' : '창 제목 · 파일 이름으로 되돌림');
+    }, flash);
+  },
+
+  setPaneHeader: async (paneId, hidden) => {
+    const { snapshot, flash, apply } = get();
+    if (!snapshot) return;
+    await guard(async () => {
+      apply(await api.setPaneHeaderHidden(snapshot.activeId, paneId, hidden));
+      if (hidden) flash('제목줄 숨김 · 우클릭 메뉴에서 다시 켤 수 있습니다');
+    }, flash);
+  },
+
+  setSessionHeaders: async (hidden) => {
+    const { snapshot, flash, apply } = get();
+    if (!snapshot) return;
+    await guard(async () => {
+      apply(await api.setSessionHeadersHidden(snapshot.activeId, hidden));
+      flash(hidden ? '이 세션의 모든 창 제목줄을 숨김' : '이 세션의 모든 창 제목줄을 보임');
+    }, flash);
+  },
+
+  openNewSession: () => set({ newSession: true, ctx: null, palette: false, sessionList: null }),
   closeNewSession: () => set({ newSession: false }),
 
   createSession: async (name) => {
@@ -645,10 +793,26 @@ export const useStore = create<AppState>((set, get) => ({
 
   activateSession: async (id) => {
     const { flash, apply } = get();
+    // 그 세션을 보러 가는 것이니 알림 점은 곧바로 지운다 (왕복을 기다리지 않는다).
+    set((s) => {
+      if (!s.attention[id]) return s;
+      const attention = { ...s.attention };
+      delete attention[id];
+      return { attention };
+    });
     await guard(async () => {
       apply(await api.activateSession(id));
-      set({ sel: null, op: null, mergeSet: null, mergeVerdict: null });
+      set({ sel: null, op: null, mergeSet: null, mergeVerdict: null, sessionList: null });
     }, flash);
+  },
+
+  cycleSession: (delta) => {
+    const { snapshot } = get();
+    if (!snapshot || snapshot.sessions.length < 2) return;
+    const n = snapshot.sessions.length;
+    const at = Math.max(0, snapshot.sessions.findIndex((s) => s.id === snapshot.activeId));
+    const next = snapshot.sessions[(((at + delta) % n) + n) % n];
+    void get().activateSession(next.id);
   },
 
   duplicateSession: async (id) => {
@@ -660,12 +824,104 @@ export const useStore = create<AppState>((set, get) => ({
     }, flash);
   },
 
+  requestDeleteSession: (id) => {
+    const { snapshot, flash } = get();
+    if (!snapshot) return;
+    const session = snapshot.sessions.find((s) => s.id === id);
+    if (!session) return;
+    if (snapshot.sessions.length <= 1) {
+      flash('마지막 세션은 삭제할 수 없습니다');
+      return;
+    }
+    const dirty = session.panes.filter((p) => p.dirty && p.path);
+    const live = session.panes.filter((p) => p.kind === 'term' && p.alive).length;
+    const ai = [...new Set(session.panes.map((p) => p.ai).filter(Boolean))].join(' · ');
+    const shells = live > 0 ? `실행 중인 터미널 ${live}개가 함께 종료됩니다.` : '';
+
+    if (dirty.length > 0) {
+      set({
+        ctx: null,
+        confirm: {
+          title: '저장하지 않은 변경이 있습니다',
+          message: `${session.name} 의 파일 ${dirty.length}개를 저장하고 세션을 삭제할까요? ${shells}`.trim(),
+          detail: dirty.map((p) => p.title).join(' · '),
+          saveLabel: '저장 후 삭제',
+          discardLabel: '저장하지 않고 삭제',
+          danger: true,
+          onSave: async () => {
+            // 하나라도 저장하지 못했으면 지우지 않는다 — 그 변경은 이 세션에만 있다.
+            if (await get().saveSessionDirty(id)) await get().deleteSession(id);
+          },
+          onDiscard: () => get().deleteSession(id),
+        },
+      });
+      return;
+    }
+    if (live > 0) {
+      set({
+        ctx: null,
+        confirm: {
+          title: '세션을 삭제할까요?',
+          message: `${session.name} — ${shells} 되돌릴 수 없습니다.`,
+          detail: ai ? `실행 중인 AI · ${ai}` : undefined,
+          saveLabel: '세션 삭제',
+          danger: true,
+          onSave: () => get().deleteSession(id),
+        },
+      });
+      return;
+    }
+    void get().deleteSession(id);
+  },
+
   deleteSession: async (id) => {
     const { flash, apply } = get();
     await guard(async () => {
       apply(await api.deleteSession(id));
       set({ ctx: null, sel: null });
       flash('세션 삭제');
+    }, flash);
+  },
+
+  saveSessionDirty: async (sessionId) => {
+    const { snapshot, flash } = get();
+    const session = snapshot?.sessions.find((s) => s.id === sessionId);
+    if (!session) return false;
+    let ok = true;
+    for (const pane of session.panes) {
+      if (!pane.dirty || !pane.path) continue;
+      try {
+        await api.savePane(session.id, pane.id);
+      } catch (e) {
+        ok = false;
+        flash(typeof e === 'string' ? e : `${pane.title} 저장에 실패했습니다`);
+      }
+    }
+    await get().refresh();
+    return ok;
+  },
+
+  startRenameSession: (id) => set({ renamingSession: id, ctx: null }),
+  cancelRenameSession: () => set({ renamingSession: null }),
+
+  renameSession: async (id, name) => {
+    const { snapshot, flash, apply } = get();
+    set({ renamingSession: null });
+    const session = snapshot?.sessions.find((s) => s.id === id);
+    const next = name.trim();
+    // 이름을 지운 채 확정해도 이름 없는 세션이 되지는 않는다 (설정 화면과 같은 규칙).
+    if (!session || !next || next === session.name) return;
+    await guard(async () => {
+      apply(await api.updateSession(id, { name: next }));
+    }, flash);
+  },
+
+  moveSession: async (id, toIndex) => {
+    const { snapshot, flash, apply } = get();
+    const from = snapshot?.sessions.findIndex((s) => s.id === id) ?? -1;
+    if (from < 0 || from === toIndex) return;
+    await guard(async () => {
+      apply(await api.moveSession(id, toIndex));
     }, flash);
   },
 
@@ -686,9 +942,10 @@ export const useStore = create<AppState>((set, get) => ({
     }, flash);
   },
 
-  openContext: (ctx) => set({ ctx }),
+  openContext: (ctx) => set({ ctx, sessionList: null }),
   closeContext: () => set({ ctx: null, splitPreview: null }),
-  openPalette: () => set({ palette: true, paletteQuery: '', paletteSel: 0, ctx: null }),
+  openPalette: () =>
+    set({ palette: true, paletteQuery: '', paletteSel: 0, ctx: null, sessionList: null }),
   closePalette: () => set({ palette: false }),
   setPaletteQuery: (paletteQuery) => set({ paletteQuery, paletteSel: 0 }),
   setPaletteSel: (paletteSel) => set({ paletteSel }),
@@ -703,7 +960,7 @@ export const useStore = create<AppState>((set, get) => ({
       savePrefs(mdPrefs);
       return { mdPrefs };
     }),
-  openSettings: () => set({ settings: true, ctx: null }),
+  openSettings: () => set({ settings: true, ctx: null, sessionList: null }),
   closeSettings: () => set({ settings: false }),
   setFileDrop: (fileDrop) => set({ fileDrop }),
   setConfirm: (confirm) => set({ confirm }),
@@ -721,6 +978,21 @@ export const useStore = create<AppState>((set, get) => ({
     }),
 
   setSplitPreview: (splitPreview) => set({ splitPreview }),
+
+  setLiveCwd: (paneId, cwd) =>
+    set((s) => (s.liveCwds[paneId] === cwd ? s : { liveCwds: { ...s.liveCwds, [paneId]: cwd } })),
+
+  markAttention: (paneId) => {
+    const { snapshot } = get();
+    const session = snapshot?.sessions.find((x) => x.panes.some((p) => p.id === paneId));
+    if (!session || session.id === snapshot?.activeId) return;
+    set((s) => (s.attention[session.id] ? s : { attention: { ...s.attention, [session.id]: true } }));
+  },
+
+  openSessionList: (sessionList) => set({ sessionList, query: '', ctx: null }),
+  closeSessionList: () => set({ sessionList: null }),
+  openHelp: () => set({ help: true, ctx: null, palette: false, sessionList: null }),
+  closeHelp: () => set({ help: false }),
 
   setResuming: (paneId, kind) =>
     set((s) => {
@@ -754,6 +1026,10 @@ export const useStore = create<AppState>((set, get) => ({
       mergeSet: null,
       mergeVerdict: null,
       dragMerge: false,
+      renamingPane: null,
+      renamingSession: null,
+      sessionList: null,
+      help: false,
     }),
 }));
 

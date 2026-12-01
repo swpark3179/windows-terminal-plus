@@ -142,3 +142,17 @@ pub fn session_update(
         Ok(())
     })
 }
+
+/// 탭을 끌어 놓은 자리로 세션을 옮긴다. 활성 세션은 그대로다.
+#[tauri::command]
+pub fn session_move(
+    state: State<'_, AppState>,
+    session_id: String,
+    to_index: usize,
+) -> Result<Snapshot, String> {
+    if !state.snapshot.lock().move_session(&session_id, to_index) {
+        return Err("세션을 찾을 수 없습니다".into());
+    }
+    state.persist();
+    Ok(read_snapshot(&state))
+}
