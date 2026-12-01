@@ -490,7 +490,8 @@ button:not(:disabled):active {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 0 6px 0 10px;
+  /* 닫기 단추가 없다 — 닫기는 우클릭 메뉴로만. 그만큼 이름이 양쪽 같은 여백으로 선다. */
+  padding: 0 10px;
   margin-bottom: -1px;
   border: 1px solid transparent;
   border-bottom: none;
@@ -579,29 +580,6 @@ button:not(:disabled):active {
   from {
     transform: scale(0);
   }
-}
-
-.tab__close {
-  flex: 0 0 auto;
-  width: 17px;
-  height: 17px;
-  display: grid;
-  place-items: center;
-  border-radius: 4px;
-  font-size: 9px;
-  color: var(--muted-2);
-  opacity: 0;
-}
-
-.tab:hover .tab__close,
-.tab--active .tab__close,
-.tab__close:focus-visible {
-  opacity: 1;
-}
-
-.tab__close:hover {
-  background: var(--hover);
-  color: var(--ink);
 }
 
 .tabs__btn {
@@ -2766,7 +2744,8 @@ mark.md-hit--on {
   border-radius: 8px;
   padding: 4px;
   box-shadow: 0 10px 26px #1f1e1d22;
-  z-index: 60;
+  /* 세션 목록(65) 위 — 목록의 행에서 연 메뉴는 목록을 띄워 둔 채 그 위에 뜬다. 모달(70~)보다는 아래. */
+  z-index: 66;
 }
 
 .menu__title {

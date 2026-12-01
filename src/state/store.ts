@@ -47,7 +47,17 @@ export interface ConfirmRequest {
 }
 
 export type ContextTarget =
-  | { kind: 'session'; id: string; x: number; y: number }
+  | {
+      kind: 'session';
+      id: string;
+      x: number;
+      y: number;
+      /**
+       * 세션 목록 드롭다운의 행에서 열었다 — 메뉴가 떠 있는 동안 목록을 닫지 않는다. 메뉴에서
+       * 항목을 고르거나 메뉴 밖(목록 밖)을 눌러 메뉴를 닫을 때 목록도 함께 닫힌다.
+       */
+      fromList?: boolean;
+    }
   | { kind: 'pane'; id: string; x: number; y: number };
 
 interface AppState {
@@ -185,13 +195,17 @@ interface AppState {
   closeNewSession: () => void;
   /** 이름을 받아 세션을 만든다. 성공하면 `true`. */
   createSession: (name: string) => Promise<boolean>;
-  activateSession: (id: string) => Promise<void>;
+  /**
+   * 그 세션으로 간다. 떠 있던 세션 목록은 닫는다 — 다만 `keepList` 면 그대로 둔다(목록의 행을
+   * 우클릭해 그 세션의 메뉴를 여는 중).
+   */
+  activateSession: (id: string, opts?: { keepList?: boolean }) => Promise<void>;
   /** 탭 순서대로 다음(+1)·이전(-1) 세션으로 (Ctrl+Tab · Ctrl+Shift+Tab). 끝에서는 돌아 나온다. */
   cycleSession: (delta: number) => void;
   duplicateSession: (id: string) => Promise<void>;
   /**
    * 세션을 닫겠다는 요청 — 저장하지 않은 파일이 있거나 터미널이 돌고 있으면 먼저 묻는다.
-   * 탭의 ✕ · 가운데 클릭 · 우클릭 메뉴가 모두 이 길로 온다.
+   * 탭 · 타이틀바 · 세션 목록의 우클릭 메뉴(`세션 삭제`)와 명령 팔레트가 이 길로 온다.
    */
   requestDeleteSession: (id: string) => void;
   deleteSession: (id: string) => Promise<void>;
@@ -791,7 +805,7 @@ export const useStore = create<AppState>((set, get) => ({
     }
   },
 
-  activateSession: async (id) => {
+  activateSession: async (id, opts) => {
     const { flash, apply } = get();
     // 그 세션을 보러 가는 것이니 알림 점은 곧바로 지운다 (왕복을 기다리지 않는다).
     set((s) => {
@@ -802,7 +816,13 @@ export const useStore = create<AppState>((set, get) => ({
     });
     await guard(async () => {
       apply(await api.activateSession(id));
-      set({ sel: null, op: null, mergeSet: null, mergeVerdict: null, sessionList: null });
+      set({
+        sel: null,
+        op: null,
+        mergeSet: null,
+        mergeVerdict: null,
+        ...(opts?.keepList ? {} : { sessionList: null }),
+      });
     }, flash);
   },
 
@@ -942,7 +962,9 @@ export const useStore = create<AppState>((set, get) => ({
     }, flash);
   },
 
-  openContext: (ctx) => set({ ctx, sessionList: null }),
+  // 다른 곳에서 연 메뉴는 세션 목록을 닫는다. 목록의 행에서 연 메뉴만 목록 위에 겹쳐 뜬다.
+  openContext: (ctx) =>
+    set((s) => ({ ctx, sessionList: ctx.kind === 'session' && ctx.fromList ? s.sessionList : null })),
   closeContext: () => set({ ctx: null, splitPreview: null }),
   openPalette: () =>
     set({ palette: true, paletteQuery: '', paletteSel: 0, ctx: null, sessionList: null }),
