@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
 import { useExitMotion } from '../lib/motion';
 import { headingText, paneHeading } from '../lib/paneTitle';
 import { terminalClipboard } from '../lib/terminalRegistry';
@@ -16,7 +16,7 @@ interface Item {
   run: () => void;
 }
 
-/** 세션 행과 창에서 뜨는 우클릭 메뉴. 항목 구성은 디자인 그대로. */
+/** 세션 탭(· 타이틀바의 지금 세션)과 창에서 뜨는 우클릭 메뉴. */
 export function ContextMenu() {
   const ctx = useStore((s) => s.ctx);
   const snapshot = useStore((s) => s.snapshot);
@@ -26,6 +26,7 @@ export function ContextMenu() {
   const duplicateSession = useStore((s) => s.duplicateSession);
   const requestDeleteSession = useStore((s) => s.requestDeleteSession);
   const startRenameSession = useStore((s) => s.startRenameSession);
+  const openNewSession = useStore((s) => s.openNewSession);
   const toggleTabs = useStore((s) => s.toggleTabs);
   const startRenamePane = useStore((s) => s.startRenamePane);
   const setPaneHeader = useStore((s) => s.setPaneHeader);
@@ -58,6 +59,18 @@ export function ContextMenu() {
     return () => window.removeEventListener('mousedown', onDown, true);
   }, [ctx, close]);
 
+  // 화면 밖으로 넘치지 않게 — 항목 수가 메뉴마다 달라 부르는 쪽이 높이를 짐작할 수 없다.
+  // 그린 직후 실제 크기를 재어 안쪽으로 당긴다(오른쪽 끝 탭 · 아래쪽 창에서 연 메뉴).
+  useLayoutEffect(() => {
+    const el = boxRef.current;
+    if (!ctx || !el) return;
+    // 진입 모션이 줄여 그리는 중이라 getBoundingClientRect 가 아니라 배치 크기를 쓴다.
+    const x = Math.max(4, Math.min(ctx.x, window.innerWidth - el.offsetWidth - 4));
+    const y = Math.max(4, Math.min(ctx.y, window.innerHeight - el.offsetHeight - 4));
+    el.style.left = `${x}px`;
+    el.style.top = `${y}px`;
+  }, [ctx]);
+
   if (!ctx || !snapshot) return null;
   const session = activeSession(snapshot);
   if (!session) return null;
@@ -69,20 +82,25 @@ export function ContextMenu() {
     const target = snapshot.sessions.find((s) => s.id === ctx.id);
     title = target?.name ?? '';
     items.push(
+      { key: 'new', icon: '＋', label: '새 세션…', shortcut: 'Ctrl+Shift+T', run: openNewSession },
       { key: 'set', icon: '⚙', label: '설정…', shortcut: 'Ctrl+,', run: openSettings },
       {
         key: 'ren',
         icon: '✎',
         label: '이름 바꾸기',
         shortcut: '탭 더블클릭',
-        run: () => {
-          // 이름은 탭에서 고친다 — 탭 줄을 숨겨 두었으면 다시 보인다.
-          if (!snapshot.tabsOpen) toggleTabs();
-          startRenameSession(ctx.id);
-        },
+        // 이름은 탭에서 제자리로 고친다 — 탭은 따로 한 줄이든 타이틀바 안이든 늘 보인다.
+        run: () => startRenameSession(ctx.id),
       },
       { key: 'lay', icon: '⊞', label: '레이아웃 편집', shortcut: 'Ctrl+E', run: toggleEdit },
       { key: 'dup', icon: '⧉', label: '세션 복제', run: () => void duplicateSession(ctx.id) },
+      {
+        key: 'tabs',
+        icon: '▤',
+        label: snapshot.tabsOpen ? '탭을 타이틀바로 올리기' : '탭을 따로 한 줄로 펼치기',
+        shortcut: 'Ctrl+B',
+        run: toggleTabs,
+      },
       {
         key: 'del',
         icon: '✕',

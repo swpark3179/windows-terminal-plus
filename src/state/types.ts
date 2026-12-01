@@ -96,7 +96,10 @@ export interface Snapshot {
   version: number;
   sessions: Session[];
   activeId: string;
-  /** 위쪽 세션 탭 줄을 보이는가 (Ctrl+B). */
+  /**
+   * 세션 탭을 타이틀바 아래 따로 한 줄로 펼치는가 (Ctrl+B). `false` 면 탭이 타이틀바 안에 선다 —
+   * 예전에는 탭이 통째로 숨었지만 이제는 어느 쪽이든 모든 세션 · `＋` 가 보인다.
+   */
   tabsOpen: boolean;
   savedAtEpoch?: number | null;
 }

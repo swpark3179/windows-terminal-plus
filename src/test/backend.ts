@@ -314,7 +314,7 @@ export async function fakeInvoke(cmd: string, args?: unknown): Promise<unknown> 
       return backend.snapshot;
     }
     case 'session_create':
-      // Rust 가 새 세션을 "터미널 하나 · 세션 전체화면" 으로 세워 돌려준다. 탭 줄 숨김은 그대로다.
+      // Rust 가 새 세션을 "터미널 하나 · 세션 전체화면" 으로 세워 돌려준다. 탭 자리(따로 한 줄 · 타이틀바)는 그대로다.
       backend.snapshot = { ...withNewSession(), tabsOpen: backend.snapshot.tabsOpen };
       return backend.snapshot;
     case 'set_tabs_open':

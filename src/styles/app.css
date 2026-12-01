@@ -434,17 +434,34 @@ button:not(:disabled):active {
   box-shadow: 0 0 0 2px var(--accent-glow);
 }
 
-/* ── 세션 탭 줄 ─────────────────────────────────────── */
+/* ── 세션 탭 ───────────────────────────────────────── */
 
+/*
+ * 두 자리 — `.tabs--row` 는 타이틀바 아래 따로 한 줄, `.tabs--title` 은 타이틀바 안.
+ * 둘 다 [‹ 탭들 ›] ＋ ⌄ 순서이고, ‹ › 는 탭이 넘칠 때만 나온다.
+ */
 .tabs {
-  flex: 0 0 31px;
   display: flex;
-  align-items: flex-end;
   gap: 4px;
+  min-width: 0;
+}
+
+.tabs--row {
+  flex: 0 0 31px;
+  align-items: flex-end;
   padding: 0 6px 0 8px;
   background: var(--chrome);
   border-bottom: 1px solid var(--line-strong);
+}
+
+/* 화살표와 탭 목록 — 넘치면 이 묶음만 줄어든다. `＋` 는 바로 뒤에 붙어 밀려나지 않는다. */
+.tabs__strip {
+  flex: 0 1 auto;
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
   min-width: 0;
+  height: 100%;
 }
 
 .tabs__list {
@@ -467,7 +484,8 @@ button:not(:disabled):active {
   /* 폭을 정해 두어야 탭 줄이 그만큼을 제 크기로 잡는다 — 넘치면 모두 같이 줄어든다. */
   flex: 0 1 auto;
   width: 176px;
-  min-width: 92px;
+  /* 넘치면 ‹ › 로 넘겨 보므로 이름을 알아볼 만큼은 남긴다. */
+  min-width: 116px;
   height: 26px;
   display: flex;
   align-items: center;
@@ -611,6 +629,109 @@ button:not(:disabled):active {
 .tabs__btn--accent:hover {
   background: var(--accent-bg);
   color: var(--accent-deep);
+}
+
+/* 넘친 탭 넘기기 — 더 갈 곳이 없는 쪽은 흐리게. */
+.tabs__scroll {
+  flex: 0 0 auto;
+  align-self: center;
+  width: 19px;
+  height: 23px;
+  display: grid;
+  place-items: center;
+  border-radius: 5px;
+  color: var(--muted);
+  font-size: 15px;
+  line-height: 1;
+}
+
+.tabs__scroll:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.tabs__scroll:disabled {
+  color: var(--faint-2);
+  cursor: default;
+}
+
+/* 그쪽에 가려진 탭에 알림이 와 있다 — 탭의 알림 점과 같은 점. */
+.tabs__scroll--alert {
+  position: relative;
+  color: var(--accent);
+}
+
+.tabs__scroll--alert::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 1.5px var(--accent-glow);
+}
+
+/*
+ * 타이틀바 안의 탭 — 위아래 줄이 없으니 아래 판에 붙지 않고 알약 모양으로 선다.
+ * 남는 자리(`.titlebar__drag`)를 조금은 남겨야 창을 끌 수 있어서 탭 묶음이 먼저 줄어든다.
+ */
+.tabs--title {
+  flex: 0 1 auto;
+  align-self: stretch;
+  align-items: center;
+  gap: 3px;
+}
+
+.tabs--title .tabs__strip,
+.tabs--title .tabs__list {
+  align-items: center;
+}
+
+.tabs--title .tab {
+  width: 164px;
+  min-width: 104px;
+  height: 24px;
+  margin-bottom: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  font-size: 11px;
+}
+
+.tabs--title .tab--active,
+.tabs--title .tab--active:hover {
+  background: var(--panel);
+  border-color: var(--line);
+  box-shadow: 0 1px 0 #1f1e1d0d;
+}
+
+.titlebar__drag {
+  min-width: 32px;
+}
+
+/* 자리가 모자라면 세션 자리(탭 묶음 · 지금 세션)만 줄어든다 — 나머지가 찌그러지거나 두 줄로 꺾이지 않게. */
+.titlebar > * {
+  flex-shrink: 0;
+}
+
+.titlebar > .tabs--title,
+.titlebar > .titlebar__crumb {
+  flex-shrink: 1;
+}
+
+/* 탭이 타이틀바에 올라와 있으면 덜 쓰는 것부터 걷어 탭에 자리를 준다 (팔레트는 Ctrl+Shift+P 로 그대로). */
+@media (max-width: 1100px) {
+  .titlebar--tabs .palette-hint {
+    display: none;
+  }
+}
+
+@media (max-width: 900px) {
+  .titlebar--tabs .titlebar__name,
+  .titlebar--tabs .titlebar__name + .vline {
+    display: none;
+  }
 }
 
 /* ── 세션 목록 드롭다운 ─────────────────────────────── */

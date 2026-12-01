@@ -1,5 +1,6 @@
 /**
- * 세션 탭 줄 — 전환 · 이름 바꾸기 · 닫기(확인) · 끌어 순서 바꾸기 · 숨기기.
+ * 세션 탭 — 전환 · 이름 바꾸기 · 닫기(확인) · 끌어 순서 바꾸기 · 자리 바꾸기(따로 한 줄 · 타이틀바)
+ * · 넘친 탭 넘겨 보기.
  */
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
@@ -17,8 +18,10 @@ vi.mock('@tauri-apps/api/core', async () => {
 vi.mock('@tauri-apps/api/event', () => ({ listen: () => Promise.resolve(() => {}) }));
 
 import { ConfirmDialog } from './ConfirmDialog';
+import { ContextMenu } from './ContextMenu';
 import { SessionTabs } from './SessionTabs';
 import { useStore } from '../state/store';
+import type { Snapshot } from '../state/types';
 import {
   SECOND_SESSION,
   backend,
@@ -40,13 +43,66 @@ function setup(snapshot = withTwoSessions()) {
     attention: {},
     sessionList: null,
     toast: null,
+    ctx: null,
   });
+  // 앱처럼 두 자리를 다 둔다 — `tabsOpen` 에 따라 한쪽만 그려진다.
   render(
     <>
-      <SessionTabs />
+      <div className="titlebar">
+        <SessionTabs placement="title" />
+      </div>
+      <SessionTabs placement="row" />
       <ConfirmDialog />
+      <ContextMenu />
     </>,
   );
+}
+
+/** 세션 `n` 개 — 앞의 둘은 `withTwoSessions` 그대로, 나머지는 셸이 멈춘 복제. */
+function withSessions(n: number): Snapshot {
+  const snap = withTwoSessions();
+  const base = snap.sessions[1];
+  for (let i = snap.sessions.length; i < n; i++) {
+    snap.sessions.push({
+      ...base,
+      id: `ses_${i}`,
+      name: `세션 ${i}`,
+      color: i,
+      panes: base.panes.map((p) => ({ ...p, id: `${p.id}-${i}`, alive: false })),
+    });
+  }
+  return snap;
+}
+
+/**
+ * jsdom 은 배치를 하지 않으니 넘치는 탭 줄을 흉내 낸다 — 116px 탭이 120px 간격으로, 줄 폭은 `width`.
+ * `scrollLeft` 를 바꾸면 탭 위치도 따라 움직인다.
+ */
+function fakeLayout(width: number) {
+  const list = document.querySelector('.tabs__list') as HTMLElement;
+  let scrollLeft = 0;
+  const count = () => list.querySelectorAll('[data-session]').length;
+  Object.defineProperties(list, {
+    clientWidth: { configurable: true, get: () => width },
+    scrollWidth: { configurable: true, get: () => Math.max(width, count() * 120 - 4) },
+    scrollLeft: {
+      configurable: true,
+      get: () => scrollLeft,
+      set: (v: number) => {
+        scrollLeft = Math.max(0, Math.min(v, Math.max(0, count() * 120 - 4 - width)));
+      },
+    },
+  });
+  list.getBoundingClientRect = () => ({ left: 0, right: width, width }) as DOMRect;
+  const place = () =>
+    list.querySelectorAll<HTMLElement>('[data-session]').forEach((el, i) => {
+      el.getBoundingClientRect = () =>
+        ({ left: i * 120 - scrollLeft, right: i * 120 + 116 - scrollLeft, width: 116 }) as DOMRect;
+    });
+  place();
+  // 다시 재게 한다 (실제로는 ResizeObserver · scroll 이벤트가 한다).
+  fireEvent.scroll(list);
+  return { list, place };
 }
 
 beforeEach(resetBackend);
@@ -139,17 +195,107 @@ describe('세션 탭', () => {
     );
   });
 
-  it('⌃ 로 숨긴다', () => {
+  it('⌃ 는 탭을 타이틀바로 올린다 — 세션 · ＋ 는 그대로 다 보인다', () => {
     setup();
-    fireEvent.click(screen.getByLabelText('탭 줄 숨기기'));
-    expect(document.querySelector('.tabs')).toBeNull();
+    fireEvent.click(screen.getByLabelText('탭을 타이틀바로'));
+    expect(document.querySelector('.tabs--row')).toBeNull();
     expect(backend.lastArgs('set_tabs_open')).toEqual({ open: false });
+
+    const inTitle = document.querySelector('.titlebar .tabs--title') as HTMLElement;
+    expect(Array.from(inTitle.querySelectorAll('[data-session]')).map((t) => t.getAttribute('data-session'))).toEqual(
+      [FIRST, SECOND_SESSION],
+    );
+    expect(inTitle.querySelector('[aria-label="새 세션"]')).toBeTruthy();
+    // 타이틀바에는 ⌃ 를 두지 않는다 — 자리가 좁다. 되돌리기는 Ctrl+B · 탭 우클릭 메뉴.
+    expect(screen.queryByLabelText('탭을 타이틀바로')).toBeNull();
   });
 
   it('⌄ 는 세션 목록을 연다', () => {
     setup();
     fireEvent.click(screen.getByLabelText('세션 목록'));
     expect(useStore.getState().sessionList).not.toBeNull();
+  });
+
+  it('우클릭하면 그 세션으로 가서 세션 메뉴를 연다', async () => {
+    setup();
+    fireEvent.contextMenu(tab(SECOND_SESSION), { clientX: 120, clientY: 20 });
+    await waitFor(() => expect(useStore.getState().snapshot?.activeId).toBe(SECOND_SESSION));
+    expect(document.querySelector('.menu__title')?.textContent).toBe('api · 서버');
+
+    // 메뉴에서 탭 자리를 바꿀 수 있다.
+    fireEvent.click(screen.getByText('탭을 타이틀바로 올리기'));
+    expect(document.querySelector('.titlebar .tabs--title')).toBeTruthy();
+    fireEvent.contextMenu(tab(FIRST), { clientX: 120, clientY: 20 });
+    fireEvent.click(screen.getByText('탭을 따로 한 줄로 펼치기'));
+    expect(document.querySelector('.tabs--row')).toBeTruthy();
+  });
+});
+
+describe('넘치는 탭', () => {
+  it('다 들어가면 ‹ › 가 없다', () => {
+    setup(withSessions(2));
+    fakeLayout(600);
+    expect(screen.queryByLabelText('뒤쪽 탭 보기')).toBeNull();
+    expect(screen.queryByLabelText('앞쪽 탭 보기')).toBeNull();
+  });
+
+  it('넘치면 ‹ › 가 나오고, › · ‹ 는 가려진 탭을 한 쪽씩 보여 준다', () => {
+    setup(withSessions(6));
+    // 300px 줄 — 탭 0·1 이 보이고 탭 2(240~356)가 잘린다.
+    const { list } = fakeLayout(300);
+    const prev = () => screen.getByLabelText('앞쪽 탭 보기') as HTMLButtonElement;
+    const next = () => screen.getByLabelText('뒤쪽 탭 보기') as HTMLButtonElement;
+    expect(prev().disabled).toBe(true);
+    expect(next().disabled).toBe(false);
+
+    // 잘린 탭 2 가 왼쪽 끝에 통째로 선다.
+    fireEvent.click(next());
+    expect(list.scrollLeft).toBe(240);
+    expect(prev().disabled).toBe(false);
+
+    // 끝까지 가면 › 가 흐려진다.
+    fireEvent.click(next());
+    expect(list.scrollLeft).toBe(6 * 120 - 4 - 300);
+    expect(next().disabled).toBe(true);
+
+    fireEvent.click(prev());
+    fireEvent.click(prev());
+    expect(list.scrollLeft).toBe(0);
+    expect(prev().disabled).toBe(true);
+  });
+
+  it('고른 탭이 가려져 있으면 보이는 자리로 끌려 온다 — 넘쳐도 ＋ 는 그대로', async () => {
+    setup(withSessions(6));
+    const { list } = fakeLayout(300);
+    await act(() => useStore.getState().activateSession('ses_5'));
+    // 탭 5(600~716)가 오른쪽 끝에.
+    expect(list.scrollLeft).toBe(716 - 300);
+    expect(screen.getByLabelText('새 세션')).toBeInTheDocument();
+  });
+
+  it('가려진 탭에 알림이 오면 그쪽 화살표에 점이 찍힌다', () => {
+    setup(withSessions(6));
+    fakeLayout(300);
+    const next = () => screen.getByLabelText('뒤쪽 탭 보기');
+    expect(next()).not.toHaveClass('tabs__scroll--alert');
+
+    // 탭 5 는 오른쪽에 가려져 있다.
+    act(() => useStore.setState({ attention: { ses_5: true } }));
+    expect(next()).toHaveClass('tabs__scroll--alert');
+    expect(screen.getByLabelText('앞쪽 탭 보기')).not.toHaveClass('tabs__scroll--alert');
+
+    // 넘겨서 보이게 되면 점이 빠진다.
+    fireEvent.click(next());
+    fireEvent.click(next());
+    expect(next()).not.toHaveClass('tabs__scroll--alert');
+  });
+
+  it('타이틀바 안에서도 같다', () => {
+    setup({ ...withSessions(6), tabsOpen: false });
+    const { list } = fakeLayout(300);
+    expect(list.closest('.titlebar')).toBeTruthy();
+    fireEvent.click(screen.getByLabelText('뒤쪽 탭 보기'));
+    expect(list.scrollLeft).toBe(240);
   });
 });
 

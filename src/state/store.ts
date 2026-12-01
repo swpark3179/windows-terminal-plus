@@ -108,7 +108,7 @@ interface AppState {
   renamingPane: string | null;
   /** 탭에서 이름을 고치는 중인 세션. */
   renamingSession: string | null;
-  /** 세션 목록 드롭다운이 뜬 자리 (탭 줄의 `⌄` · 타이틀바 크럼). */
+  /** 세션 목록 드롭다운이 뜬 자리 (탭 옆의 `⌄` · 타이틀바 크럼). */
   sessionList: { x: number; y: number } | null;
   /** 단축키 도움말. */
   help: boolean;
@@ -131,7 +131,7 @@ interface AppState {
   clearToast: () => void;
 
   setQuery: (q: string) => void;
-  /** 위쪽 세션 탭 줄 숨기기 · 보이기 (Ctrl+B). */
+  /** 세션 탭을 따로 한 줄 ↔ 타이틀바 안으로 (Ctrl+B). 어느 쪽이든 세션은 다 보인다. */
   toggleTabs: () => void;
   toggleEdit: () => void;
   selectPane: (id: string) => void;

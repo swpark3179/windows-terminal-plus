@@ -21,8 +21,9 @@ pub struct Snapshot {
     pub version: u32,
     pub sessions: Vec<Session>,
     pub active_id: String,
-    /// 위쪽 세션 탭 줄을 보이는가. 예전 이름(`sidebarOpen`, 왼쪽 사이드바 시절)으로 적힌 스냅샷도
-    /// 그대로 읽는다 — 그때 펼쳐 두었으면 탭 줄도 보인다.
+    /// 세션 탭을 타이틀바 아래 따로 한 줄로 펼치는가. `false` 면 탭이 타이틀바 안에 선다 — 어느
+    /// 쪽이든 모든 세션이 보인다(예전에는 `false` 가 탭을 통째로 숨겼다). 예전 이름(`sidebarOpen`,
+    /// 왼쪽 사이드바 시절)으로 적힌 스냅샷도 그대로 읽는다 — 사이드바를 접어 두었으면 탭은 타이틀바로.
     #[serde(default = "default_true", alias = "sidebarOpen")]
     pub tabs_open: bool,
     /// 마지막 기록 시각(UNIX 초). 표시 형식은 프론트엔드가 로컬 시간대로 정한다.

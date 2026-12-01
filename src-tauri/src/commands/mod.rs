@@ -78,7 +78,7 @@ pub fn snapshot_reset(state: State<'_, AppState>) -> Snapshot {
     read_snapshot(&state)
 }
 
-/// 위쪽 세션 탭 줄을 숨겼는지도 스냅샷에 남는다 (예전 사이드바 접힘 자리).
+/// 세션 탭을 따로 한 줄로 펼쳤는지(아니면 타이틀바 안인지)도 스냅샷에 남는다 (예전 사이드바 접힘 자리).
 #[tauri::command]
 pub fn set_tabs_open(state: State<'_, AppState>, open: bool) -> u64 {
     state.snapshot.lock().tabs_open = open;

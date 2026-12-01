@@ -28,7 +28,7 @@ import type {
 export const bootApp = () => invoke<Boot>('app_boot');
 export const flushSnapshot = () => invoke<number>('snapshot_flush');
 export const resetSnapshot = () => invoke<Snapshot>('snapshot_reset');
-/** 위쪽 세션 탭 줄을 보일지 (Ctrl+B). 스냅샷에 남는다. */
+/** 세션 탭을 따로 한 줄로 펼칠지, 타이틀바 안에 둘지 (Ctrl+B). 스냅샷에 남는다. */
 export const setTabsOpen = (open: boolean) => invoke<number>('set_tabs_open', { open });
 
 // ── 세션 ────────────────────────────────────────────────
