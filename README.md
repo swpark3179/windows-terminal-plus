@@ -41,12 +41,15 @@ src/                          React + TypeScript — 렌더와 입력만 담당
   lib/layoutMotion.ts         분할·병합·교환·전체화면 때 창 윤곽이 옛 자리 → 새 자리로  ← 계산은 순수, 테스트 대상
   lib/paneTitle.ts            창 제목줄에 실을 것 — 사용자 제목 · 지금 폴더(pwd) · 셸 제목 ← 순수, 테스트 대상
   lib/paneNav.ts              Alt+방향키로 옆 창 찾기                                  ← 순수, 테스트 대상
+  lib/launch.ts               빈 블럭이 띄울 셸 · 권한 미리 적기 (판정의 주인은 Rust)   ← 순수, 테스트 대상
   lib/shortcuts.ts            단축키 도움말 목록 (판정은 lib/keys.ts)
 
 src-tauri/
   src/commands/               세션 · 레이아웃 · PTY · 파일 · 링크/탐색기 열기 명령
   src/state.rs                스냅샷 한 벌 + 살아있는 PTY 목록 + 셸이 알려 준 것
-  src/shellinit.rs            셸별 통합 주입 (pwsh 스크립트 · cmd PROMPT · WSLENV)
+  src/shellinit.rs            셸별 통합 주입 (pwsh 스크립트 · cmd /K prompt · WSLENV · Git Bash)
+  src/profiles.rs             설치된 터미널 찾기 (PowerShell · cmd · WSL 배포판 · Git Bash)
+  src/elevation.rs            관리자 창 도구 판정 (윈도우 sudo 인라인 · gsudo) · 셸 감싸기
   src/aiscan.rs               셸 자손을 훑어 돌고 있는 claude/codex 찾기
   crates/rterm-core/          세션 모델 · 레이아웃 대수 · 스냅샷      ← 순수, 테스트 대상
   crates/rterm-pty/           portable-pty(ConPTY) 스폰 · 읽기/대기 스레드
@@ -156,8 +159,9 @@ Cascadia 가 깔려 있지 않은 윈도우에서도 같은 모양이 나온다.
 
 ### 세션 설정 · `Ctrl+,`
 
-이름 · 작업 디렉터리 · 셸 · 시작 명령(또는 SSH 호스트) · 환경변수를 고치고, 그 세션이 종료 후
-무엇을 복원하는지 요약해 보여 준다.
+이름 · 작업 디렉터리 · 셸(과 관리자 권한) · 시작 명령(또는 SSH 호스트) · 환경변수를 고치고, 그 세션이
+종료 후 무엇을 복원하는지 요약해 보여 준다. 아래쪽 **앱 기본값 · 새 세션** 에서는 새 세션이 쓸 셸 · 권한과
+관리자 창 도구를 고른다(아래 "터미널 종류 · 관리자 권한").
 
 **고치는 동안에는 아무것도 기록되지 않는다.** 화면이 초안을 쥐고 있다가 `저장` 을 누를 때
 한 번에 세션으로 넘어간다 — 입력칸에서 엔터를 쳐도 같은 저장이다. `닫기`(· `✕` · `Esc` ·
@@ -457,8 +461,9 @@ xterm 의 진짜 스크롤바는 지우지 않고 **투명하게 자리만** 남
 | 셸 | 방법 |
 | --- | --- |
 | `pwsh` · `powershell` | `%APPDATA%\rterm\shell\rterm-init.ps1` 을 `-NoExit -Command ". …"` 로 dot-source. 프로필이 로드된 **뒤** 라서 사용자 `prompt` 를 덮지 않고 감싼다 |
-| `cmd` | `PROMPT=$e]9;9;$P$e\$P$G` 환경변수 하나로 끝 |
-| `wsl` | `PROMPT_COMMAND` 를 `WSLENV` 에 얹어 넘기고, 복원할 때는 `wsl.exe --cd` |
+| `cmd` | `cmd.exe /K prompt $e]9;9;$P$e\$P$G` — 환경변수가 아니라 인자로 준다(관리자 창에서도 그대로 간다) |
+| `wsl` | `PROMPT_COMMAND` 를 `WSLENV` 에 얹어 넘기고, 복원할 때는 `wsl.exe --cd`. 배포판을 골랐으면 `-d <이름>` |
+| Git Bash | `bash.exe --login -i` 에 `PROMPT_COMMAND` 로 `pwd -W`(윈도우 경로)를 알린다. `CHERE_INVOKING=1` 이 없으면 로그인 셸이 HOME 으로 `cd` 한다 |
 | `ssh` | 없음 — 원격 셸은 우리 것이 아니다 |
 
 셸이 알려 준 폴더는 **바뀔 때만** `pty://cwd` 로 화면에 보낸다(프롬프트마다 같은 값이 오므로). 화면이
@@ -470,6 +475,81 @@ xterm 이 알려 준다. 둘 다 값을 정하는 것은 화면 속 프로그램
 
 `RTERM_NO_SHELL_INTEGRATION` 을 세우면 통째로 꺼진다. oh-my-posh 처럼 `prompt` 를 나중에 다시
 정의하는 도구를 쓰면 마커가 사라지는데, 그때는 폴더 복원만 조용히 꺼질 뿐 아무것도 깨지지 않는다.
+
+### 터미널 종류 · 관리자 권한
+
+빈 블럭의 `▮ 터미널 열기 · pwsh` 는 기본값으로 곧바로 열고, 옆의 `⌄` 는 **이 PC 에서 찾은 터미널** 목록을
+연다. 줄의 이름을 누르면 사용자 모드, 오른쪽 🛡 를 누르면 관리자로 연다. `Ctrl+클릭` 도 관리자다(윈도우
+터미널의 관례). 우클릭 메뉴의 `다른 터미널로 열기…` 와 명령 팔레트의 `빈 블럭에 터미널 열기 · <이름>`
+(`… · 관리자`)도 같은 목록이다. 새 세션 창에서도 이름 아래에서 터미널과 권한을 고른다.
+
+**기본값은 두 단계다.** 앱 기본값(설정 › 앱 기본값 · 새 세션)이 새 세션의 기본값이 되고, 세션마다 설정의
+`셸` · `관리자 권한으로 열기` 로 바꿔 둔다. 빈 블럭의 기본값은 이렇게 정한다(`commands::layout::default_launch_for`).
+
+- 터미널을 나눠 생긴 블럭이면 나눠 준 터미널의 **셸** 을 따른다.
+- 권한은 **물려받지 않는다** — 늘 세션 기본값이다. 관리자 창을 나눴다고 새 칸이 저절로 관리자가 되지는 않는다.
+- 그 밖에는 세션 기본값이다.
+
+창마다 어떤 셸 · 권한으로 열었는지(`Pane.launch`)를 스냅샷에 적어 두므로 **한 세션 안에 관리자 창과 사용자
+창이 함께 선다.** 관리자 창은 제목줄에 `🛡 관리자` 배지와 황토색 테두리가 붙는다. 제목줄을 숨겨도 테두리와
+모서리의 🛡 는 남는다.
+
+#### 찾는 곳
+
+앱이 뜰 때 한 번 훑는다. 설정의 `↻ 다시 찾기` 로 다시 훑는다. 프로세스는 띄우지 않는다 — `wsl -l` 은 WSL
+가상머신을 깨우므로 배포판은 레지스트리에서 읽는다(`src-tauri/src/profiles.rs`).
+
+| 종류 | 찾는 곳 |
+| --- | --- |
+| PowerShell 7 | PATH 의 `pwsh.exe` → `%ProgramFiles%\PowerShell\7*\pwsh.exe`(정식판 우선) → `%LOCALAPPDATA%\Microsoft\WindowsApps\pwsh.exe`(스토어판 · 실행 별칭) |
+| Windows PowerShell | `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe` |
+| 명령 프롬프트 | `%SystemRoot%\System32\cmd.exe` |
+| WSL 배포판 | `HKCU\Software\Microsoft\Windows\CurrentVersion\Lxss\{GUID}\DistributionName` — 배포판마다 한 줄, 기본 배포판이 맨 앞. `docker-desktop*` · `rancher-desktop*` 은 숨긴다 |
+| Git Bash | `HKLM\SOFTWARE\GitForWindows\InstallPath` → `bin\bash.exe`, 없으면 `%ProgramFiles%\Git\bin\bash.exe` |
+| SSH | 늘 목록에 둔다 — 호스트는 세션 설정에서. 호스트가 비어 있으면 고를 수 없다 |
+
+세션에 적힌 셸이 그 PC 에 없으면(지웠다) 설정의 select 에 `… · 이 PC 에서 찾지 못함` 으로 따로 보인다 —
+select 가 엉뚱한 첫 항목을 보이다 저장할 때 값이 몰래 바뀌지 않게.
+
+#### 관리자 창은 어떻게 뜨나
+
+권한이 낮은 프로세스(이 앱)는 자기 ConPTY 에 관리자 프로세스를 직접 붙일 수 없다. `runas` 로 띄우면 새 콘솔
+창이 따로 뜬다. 그래서 **인라인 권한 상승 도구** 로 셸을 감싼다(`src-tauri/src/elevation.rs`). UAC 확인 뒤
+관리자 프로세스를 지금 콘솔 — 이 창의 ConPTY — 에 붙여 주는 도구들이다.
+
+| 도구 | 조건 |
+| --- | --- |
+| 윈도우 내장 `sudo` (Windows 11 24H2+) | 설정 › 시스템 › 고급 › **sudo 사용** 을 켜고 **인라인** 으로. 기본값인 "새 창" 은 새 창을 띄우고, "입력 닫힘" 은 셸에 칠 수 없어 쓰지 않는다 |
+| [gsudo](https://github.com/gerardog/gsudo) | 깔려 있으면 된다 — `winget install gerardog.gsudo` |
+
+`자동`(기본)은 sudo(인라인) → gsudo 순으로 고른다. 설정의 `관리자 창 도구` 에서 하나로 고정할 수도 있다.
+쓸 수 있는 도구가 없으면 🛡 가 흐려지고, 까닭과 고치는 법이 툴팁 · 목록 아래 · 설정 상태 줄에 뜬다.
+판정은 Rust 가 도구 설정마다 미리 해서 내려 준다(`ElevationView.backends`) — 화면은 같은 규칙을 따로 갖지 않는다.
+
+관리자 셸에는 환경변수가 넘어가지 않을 수 있다(도구가 새 프로세스를 만든다). 그래서 셸 통합처럼 꼭 필요한
+것은 인자로 싣는다 — pwsh 는 `-Command` 앞머리에서 `[Environment]::SetEnvironmentVariable` 과 `Set-Location` 을, cmd 는 `/K prompt`,
+WSL 은 `--cd` 를 쓴다.
+
+#### 보안 · 한계
+
+> [!WARNING]
+> 관리자 창은 이 앱 창 안에서 관리자 권한으로 돈다. **같은 사용자 권한으로 도는 다른 프로그램이 이 창을
+> 통해 관리자 셸에 입력을 보낼 수 있다.** 윈도우 터미널이 한 창 안에서 권한 섞기를 막는 까닭이고
+> ([microsoft/terminal#632](https://github.com/microsoft/terminal/issues/632)), Microsoft 도 sudo 의 인라인
+> 모드에 같은 경고를 붙인다. 믿을 수 있는 PC 에서만 쓰자. 처음 관리자 창을 열 때 한 번 이 안내를 묻고,
+> 확인하면 다시 묻지 않는다(`Defaults.elevationAck`).
+
+- **다시 켤 때는 저절로 띄우지 않는다.** 앱을 다시 켜거나 세션을 복제하거나 스냅샷을 초기화해 생긴 관리자
+  창은 셸을 띄우지 않고 지난 화면 위에 `🛡 관리자로 다시 열기` · `사용자 모드로 열기` 를 보인다. UAC 확인이
+  한꺼번에 여러 개 뜨지 않게 하려는 것이다. Rust 는 그 창을 사용자가 **이번 실행에서 직접 연** 경우
+  (`pty_open` 의 `elevate`)에만 띄운다(`commands::pty::should_hold`).
+- **UAC 를 취소하면** "관리자 권한 확인이 취소되었습니다" 와 함께 같은 두 버튼이 뜬다.
+- **AI 이어붙이기가 되지 않는다.** 관리자 셸은 우리 셸의 자손이 아니고, 권한이 낮은 앱은 그 명령줄을 읽지
+  못해 `claude` · `codex` 를 알아보지 못한다. 폴더(OSC 9;9)는 같은 ConPTY 로 나오므로 제목줄 · 복원 폴더는 그대로다.
+- **앱 자체를 관리자로 실행하면** 모든 창이 관리자다. 그때는 🛡 를 따로 두지 않고 "앱이 관리자로 실행 중 ·
+  모든 터미널이 관리자입니다" 라고 알린다. 권한을 낮춰 띄우는 기능은 없다. 관리자 앱에는 탐색기에서 파일을
+  끌어 놓을 수도 없다(UIPI).
+- SSH 는 원격 기계라 관리자를 고를 수 없다.
 
 ### 탐색기로 열기
 
@@ -862,8 +942,8 @@ UNC 경로는 NTLM 을 흘린다). 셸을 거치지 않는 것도 의도다 — 
 ## 테스트
 
 ```bash
-cd src-tauri && cargo test --workspace   # 159개 — 레이아웃 대수 · 스냅샷 · PTY · VT 코어(재연결 직렬화) · OSC 스캐너 · 셸 통합 · AI 감지 · 링크/폴더 검사 · 나눈 칸의 폴더 · 새 파일 이름
-pnpm test                                # 420개 — 마크다운 렌더러/목차/찾기/링크 · 새 파일 · IME · 편집 기록 · 이미지 · 병합/크기 드래그 · 클립보드 · 줄바꿈(한글 조합 포함) · Esc/Alt 레코드 · 한글 상태 Ctrl+C · 스크롤 막대 · 복원 직후 스크롤 · 배색 대비 · 하이퍼링크 · 탐색기로 열기 · 모션
+cd src-tauri && cargo test --workspace   # 212개 — 레이아웃 대수 · 스냅샷 · PTY · VT 코어(재연결 직렬화) · OSC 스캐너 · 셸 통합 · AI 감지 · 링크/폴더 검사 · 나눈 칸의 폴더 · 새 파일 이름 · 터미널 감지 · 관리자 창 도구 · 창별 셸/권한
+pnpm test                                # 521개 — 마크다운 렌더러/목차/찾기/링크 · 새 파일 · IME · 편집 기록 · 이미지 · 병합/크기 드래그 · 클립보드 · 줄바꿈(한글 조합 포함) · Esc/Alt 레코드 · 한글 상태 Ctrl+C · 스크롤 막대 · 복원 직후 스크롤 · 배색 대비 · 하이퍼링크 · 탐색기로 열기 · 모션 · 터미널 고르기 · 관리자 창
 ```
 
 `src-tauri/tests/terminal_pipeline.rs` 는 실제 ConPTY 를 띄워

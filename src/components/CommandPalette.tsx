@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef } from 'react';
+import { elevationVerdict } from '../lib/launch';
 import { activeSession, useStore } from '../state/store';
 import { useExitMotion } from '../lib/motion';
 
@@ -16,6 +17,8 @@ export function CommandPalette() {
   const query = useStore((s) => s.paletteQuery);
   const sel = useStore((s) => s.paletteSel);
   const snapshot = useStore((s) => s.snapshot);
+  const profiles = useStore((s) => s.profiles);
+  const elevation = useStore((s) => s.elevation);
   const store = useStore();
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -28,6 +31,8 @@ export function CommandPalette() {
     const picked = session.panes.find((p) => p.id === store.sel && p.kind !== 'empty');
     const noPick = () => store.flash('먼저 창을 클릭해 고르세요');
     const anyShown = session.panes.some((p) => p.kind !== 'empty' && !p.headerHidden);
+    // 앱이 이미 관리자면 모든 창이 관리자다 — 따로 "관리자로" 를 늘어놓지 않는다.
+    const adminOk = !elevation?.appElevated && elevationVerdict(elevation, snapshot.defaults).ok;
 
     const base: Action[] = [
       { icon: '⬍', label: '선택한 창 위·아래 분할', run: () => void store.splitSelected('topBottom') },
@@ -46,6 +51,16 @@ export function CommandPalette() {
         label: '빈 블럭에 터미널 열기',
         run: () => (firstEmpty ? void store.openTerminal(firstEmpty.id) : noRoom()),
       },
+      // 이 PC 에서 찾은 터미널마다 — 사용자 모드와(도구가 있으면) 관리자.
+      ...profiles
+        .filter((p) => p.launch.shell !== 'ssh' || session.sshHost.trim())
+        .flatMap((p) => {
+          const open = (elevated: boolean) => () =>
+            firstEmpty ? void store.openTerminal(firstEmpty.id, { ...p.launch, elevated }) : noRoom();
+          const user: Action = { icon: '▮', label: `빈 블럭에 터미널 열기 · ${p.label}`, run: open(false) };
+          if (!adminOk || p.launch.shell === 'ssh') return [user];
+          return [user, { icon: '🛡', label: `빈 블럭에 터미널 열기 · ${p.label} · 관리자`, run: open(true) }];
+        }),
       {
         icon: '◫',
         label: '빈 블럭에 파일 열기…',
@@ -96,7 +111,7 @@ export function CommandPalette() {
       })),
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session, snapshot, store.sel]);
+  }, [session, snapshot, store.sel, profiles, elevation]);
 
   const q = query.trim().toLowerCase();
   const filtered = actions.filter((a) => !q || a.label.toLowerCase().includes(q));

@@ -7,13 +7,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use parking_lot::Mutex;
-use rterm_core::{AiKind, Pane, PaneKind, Session, Shell, SCROLLBACK_LINES};
+use rterm_core::{AiKind, Launch, Pane, PaneKind, Session, Shell, SCROLLBACK_LINES};
 use rterm_pty::{PtyHandle, SpawnSpec};
 use rterm_term::TermCore;
 use serde::Serialize;
 use tauri::ipc::{Channel, Response};
 use tauri::{AppHandle, Emitter, State};
 
+use crate::elevation::{self, Plan, Tool};
 use crate::shellinit::{self, ShellInit};
 use crate::state::{AppState, DataSink, ShellMeta, ShellMetaRef, TerminalSlot};
 
@@ -28,6 +29,9 @@ pub struct SpawnResult {
     pub attached: bool,
     /// 끄기 전에 돌던 AI 를 대신 다시 띄우는 중이면 그 종류. 창 제목줄이 잠깐 알려 준다.
     pub resumed: Option<AiKind>,
+    /// 관리자 창이라 **띄우지 않고** 기다리는 중 — 화면이 "관리자로 다시 열기" 를 보여 준다.
+    /// 앱을 다시 켤 때 UAC 창이 여러 개 한꺼번에 뜨지 않게 한다(`should_hold`).
+    pub held: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -35,6 +39,9 @@ pub struct SpawnResult {
 pub struct ExitEvent {
     pub pane_id: String,
     pub code: u32,
+    /// 끝난 까닭을 우리가 알 때 — `elevationCancelled`: 관리자 권한 확인(UAC)을 취소했다.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<&'static str>,
 }
 
 /// 셸이 알려 준 작업 폴더가 **바뀌었을 때** (`pty://cwd`). 창 제목줄이 이 값을 보여 준다.
@@ -58,10 +65,55 @@ pub struct BellEvent {
 const CLEAR_BUFFER_SEQ: &[u8] = b"\x1b[H\x1b[2J\x1b[3J";
 
 /// PATH 에 실행 파일이 있는지 본다. pwsh 가 없는 PC 에서 기본 powershell 로 물러나기 위함.
+/// 앱 실행 별칭(스토어판 pwsh)도 잡히게 `profiles::sys` 의 판정을 쓴다.
 fn program_exists(name: &str) -> bool {
-    std::env::var_os("PATH")
-        .map(|paths| std::env::split_paths(&paths).any(|dir| dir.join(name).is_file()))
-        .unwrap_or(false)
+    crate::profiles::sys::find_in_path(name).is_some()
+}
+
+/// 관리자 PowerShell 에 앞서 실행할 것 — 환경변수와 작업 폴더.
+///
+/// 권한 상승 도구가 이것들을 관리자 프로세스에 넘기는지는 도구마다 다르다. `-Command` 에 실으면
+/// 반드시 넘어간다. 값은 홑따옴표 문자열로만 넣는다(`'` 는 `''`) — 사용자가 친 값이 명령이 되지 않게.
+fn powershell_prelude(env: &[(String, String)], cwd: Option<&str>) -> String {
+    let q = |v: &str| format!("'{}'", v.replace('\'', "''"));
+    let mut out = String::new();
+    for (k, v) in env {
+        out.push_str(&format!(
+            "[Environment]::SetEnvironmentVariable({}, {}); ",
+            q(k),
+            q(v)
+        ));
+    }
+    if let Some(dir) = cwd.filter(|d| !d.is_empty()) {
+        out.push_str(&format!("Set-Location -LiteralPath {}; ", q(dir)));
+    }
+    out
+}
+
+/// PowerShell 인자에 앞말(`prelude`)을 끼운다. 셸 통합이 있으면 그 `-Command` 앞에, 없으면 새로.
+fn powershell_args(init_args: &[String], prelude: &str) -> Vec<String> {
+    if prelude.is_empty() {
+        return if init_args.is_empty() {
+            vec!["-NoLogo".into()]
+        } else {
+            init_args.to_vec()
+        };
+    }
+    let mut args = init_args.to_vec();
+    match args.iter().position(|a| a.eq_ignore_ascii_case("-Command")) {
+        Some(i) if i + 1 < args.len() => {
+            args[i + 1] = format!("{prelude}{}", args[i + 1]);
+        }
+        _ => {
+            args = vec![
+                "-NoLogo".into(),
+                "-NoExit".into(),
+                "-Command".into(),
+                prelude.trim_end().trim_end_matches(';').to_string(),
+            ];
+        }
+    }
+    args
 }
 
 /// 이 창을 어느 폴더에서 띄울지 정한다.
@@ -85,11 +137,17 @@ fn resolve_cwd(session: &Session, pane: Option<&Pane>) -> (String, bool) {
     }
 }
 
-/// 세션 설정 + 이 창이 기억하는 폴더로 실제 셸 명령을 만든다.
+/// 세션 설정 + 이 창의 셸 · 권한(`launch`) + 기억하는 폴더로 실제 셸 명령을 만든다.
 ///
+/// `program` 은 설치된 터미널 목록(`profiles`)이 찾아 둔 실행 파일 — 없으면 평범한 이름으로 물러선다.
 /// `restoring` 은 복원 스폰인지 — WSL 은 이때만 `--cd` 를 쓴다(아래 참조).
+/// 관리자로 감싸는 것은 호출부가 이 뒤에 한다(`elevation::wrap`). 여기서는 감싸질 것을 알고
+/// 꼭 필요한 것(셸 통합 · 폴더 · 환경변수)을 인자로도 싣는다.
+#[allow(clippy::too_many_arguments)]
 fn shell_spec(
     session: &Session,
+    launch: &Launch,
+    program: Option<&str>,
     cwd: &str,
     restoring: bool,
     init: Option<ShellInit>,
@@ -97,49 +155,82 @@ fn shell_spec(
     rows: u16,
 ) -> Result<SpawnSpec, String> {
     let init = init.unwrap_or_default();
+    let elevated = launch.elevated;
     let mut set_cwd = true;
+    // 관리자 셸에 인자로 실을 환경변수 — 셸 통합 · 터미널 종류 · 세션 설정 순(나중 것이 이긴다).
+    let mut env: Vec<(String, String)> = vec![
+        ("TERM".into(), "xterm-256color".into()),
+        ("COLORTERM".into(), "truecolor".into()),
+    ];
+    env.extend(init.env.iter().cloned());
+    for e in &session.env {
+        if !e.k.trim().is_empty() {
+            env.push((e.k.trim().to_string(), e.v.clone()));
+        }
+    }
 
-    let mut spec = match session.shell {
-        Shell::Pwsh => {
+    let mut spec = match launch.shell {
+        Shell::Pwsh | Shell::Powershell => {
             if cfg!(windows) {
-                // PowerShell 7 이 없으면 Windows 기본 powershell 로.
-                let prog = if program_exists("pwsh.exe") {
-                    "pwsh.exe"
+                let prog = match (launch.shell, program) {
+                    (_, Some(p)) => p.to_string(),
+                    // PowerShell 7 이 없으면 Windows 기본 powershell 로.
+                    (Shell::Pwsh, None) if program_exists("pwsh.exe") => "pwsh.exe".into(),
+                    _ => "powershell.exe".into(),
+                };
+                let prelude = if elevated {
+                    powershell_prelude(&env, Some(cwd))
                 } else {
-                    "powershell.exe"
+                    String::new()
                 };
                 let mut spec = SpawnSpec::new(prog);
-                if init.args.is_empty() {
-                    spec = spec.arg("-NoLogo");
-                } else {
-                    // 셸 통합 인자에 -NoLogo 가 이미 들어 있다.
-                    for a in &init.args {
-                        spec = spec.arg(a);
-                    }
+                // 셸 통합 인자에 -NoLogo 가 이미 들어 있다.
+                for a in powershell_args(&init.args, &prelude) {
+                    spec = spec.arg(a);
                 }
                 spec
             } else {
-                SpawnSpec::new("pwsh")
+                SpawnSpec::new(program.unwrap_or("pwsh"))
             }
         }
         Shell::Cmd => {
             if cfg!(windows) {
-                SpawnSpec::new("cmd.exe")
+                let mut spec = SpawnSpec::new(program.unwrap_or("cmd.exe"));
+                // 관리자 cmd 는 셸 통합을 환경변수(`PROMPT`)가 아니라 인자로도 싣는다.
+                if elevated && !init.env.is_empty() {
+                    for a in shellinit::cmd_prompt_args() {
+                        spec = spec.arg(a);
+                    }
+                }
+                spec
             } else {
                 SpawnSpec::new("/bin/sh")
             }
         }
         Shell::Wsl => {
             if cfg!(windows) {
-                let mut spec = SpawnSpec::new("wsl.exe");
+                let mut spec = SpawnSpec::new(program.unwrap_or("wsl.exe"));
+                if let Some(distro) = launch.distro.as_deref() {
+                    spec = spec.arg("-d").arg(distro);
+                }
                 // WSL 안에서 기록된 폴더는 `/home/u/x` 꼴이라 윈도우 쪽 CommandBuilder::cwd()
                 // 에 줄 수 없다. `--cd` 가 그 일을 대신한다. 최신 WSL 이 필요한 인자라
                 // 복원할 때만 쓴다 — 평범한 새 창이 이 길로 들어가 실패하지 않도록.
-                if restoring && cwd.starts_with('/') {
+                // 관리자 창은 도구가 작업 폴더를 넘기지 않을 수 있어 늘 `--cd` 로 싣는다.
+                if (restoring && cwd.starts_with('/')) || (elevated && !cwd.is_empty()) {
                     spec = spec.arg("--cd").arg(cwd);
-                    set_cwd = false;
+                    set_cwd = !cwd.starts_with('/');
                 }
                 spec
+            } else {
+                SpawnSpec::new("/bin/bash")
+            }
+        }
+        Shell::Gitbash => {
+            if cfg!(windows) {
+                let prog = program
+                    .ok_or_else(|| "Git Bash 를 찾을 수 없습니다 — Git for Windows 를 설치하세요".to_string())?;
+                SpawnSpec::new(prog).arg("--login").arg("-i")
             } else {
                 SpawnSpec::new("/bin/bash")
             }
@@ -149,30 +240,33 @@ fn shell_spec(
             if host.is_empty() {
                 return Err("SSH 호스트를 세션 설정에 입력하세요".into());
             }
-            SpawnSpec::new("ssh").arg(host)
+            SpawnSpec::new(program.unwrap_or("ssh")).arg(host)
         }
     };
 
     if set_cwd {
         spec = spec.cwd(cwd);
     }
-    spec = spec
-        .size(cols, rows)
-        .env("TERM", "xterm-256color")
-        .env("COLORTERM", "truecolor");
-
+    spec = spec.size(cols, rows);
+    if launch.shell == Shell::Gitbash {
+        // 로그인 셸은 `/etc/profile` 이 HOME 으로 `cd` 한다 — 이 값이 있으면 지금 폴더에 머문다.
+        spec = spec.env("CHERE_INVOKING", "1").env("MSYSTEM", "MINGW64");
+    }
     // 셸 통합 환경변수를 먼저 얹는다 — 사용자가 설정 화면에서 같은 이름을 지정했다면
     // 그쪽이 이기는 것이 맞다.
-    for (k, v) in &init.env {
+    for (k, v) in env {
         spec = spec.env(k, v);
     }
-
-    for e in &session.env {
-        if !e.k.trim().is_empty() {
-            spec = spec.env(e.k.trim(), &e.v);
-        }
-    }
     Ok(spec)
+}
+
+/// 관리자 창을 지금 띄우지 않고 기다릴지.
+///
+/// **관리자 셸은 사용자가 이번 실행에서 직접 연 경우에만 띄운다**(`elevate`). 앱을 다시 켜서 되살리는
+/// 창 · 복제한 세션 · 스냅샷 초기화로 생긴 창은 UAC 창을 저절로 띄우지 않고 화면의 버튼을 기다린다.
+/// 앱이 이미 관리자면 UAC 를 거치지 않으므로 기다릴 이유가 없다.
+pub fn should_hold(launch: &Launch, app_elevated: bool, elevate: bool) -> bool {
+    launch.elevated && !app_elevated && !elevate
 }
 
 /// 마커 한 덩어리를 반영한 결과 — 화면에 알릴 것만.
@@ -251,6 +345,7 @@ fn wait_for_prompt(meta: &ShellMetaRef, deadline: Duration) {
 /// 새로 띄우는 경로에서는 xterm 이 이미 준비돼 있어야 한다 —
 /// ConPTY 는 시작하자마자 커서 위치(DSR)를 묻고 답이 올 때까지 아무것도 내보내지 않는다.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub fn pty_open(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -259,6 +354,7 @@ pub fn pty_open(
     cols: u16,
     rows: u16,
     on_data: Channel<Response>,
+    elevate: Option<bool>,
 ) -> Result<SpawnResult, String> {
     // 1) 재연결 — 살아 있는 셸이 있으면 화면만 다시 붙인다.
     //
@@ -282,6 +378,7 @@ pub fn pty_open(
                     banner: String::new(),
                     attached: true,
                     resumed: None,
+                    held: false,
                 });
             }
         }
@@ -291,9 +388,12 @@ pub fn pty_open(
     state.kill_pane(&pane_id);
 
     let config_dir = state.config_dir.clone();
+    let elevation = state.elevation.lock().clone();
+    let profiles = state.profiles.lock().clone();
 
-    let (spec, start, restored, restore_ai, cwd_fell_back, expects_marker) = {
+    let (spec, start, restored, restore_ai, cwd_fell_back, expects_marker, elevator) = {
         let mut snap = state.snapshot.lock();
+        let backend = snap.defaults.elevation_backend;
         let session = snap
             .session_mut(&session_id)
             .ok_or_else(|| "세션을 찾을 수 없습니다".to_string())?;
@@ -301,15 +401,54 @@ pub fn pty_open(
         // 스크롤백이 남아 있다는 것은 지난번 스냅샷에서 되살아나는 중이라는 뜻이다.
         let pane = session.pane(&pane_id).cloned();
         let restoring = pane.as_ref().is_some_and(|p| p.scrollback.is_some());
+        let launch = match &pane {
+            Some(p) => session.launch_of(p),
+            None => session.default_launch(),
+        };
+
+        // 관리자 창은 사용자가 지금 연 것이 아니면 띄우지 않는다 — 화면이 버튼으로 다시 묻는다.
+        // 스크롤백은 비우지 않는다: 버튼을 눌러 띄울 때 그때 이어 붙인다.
+        if should_hold(&launch, elevation.app_elevated, elevate.unwrap_or(false)) {
+            let restored = pane.and_then(|p| p.scrollback).unwrap_or_default();
+            return Ok(SpawnResult {
+                banner: held_banner(&launch),
+                restored,
+                attached: false,
+                resumed: None,
+                held: true,
+            });
+        }
+        let elevator = if launch.elevated {
+            match elevation.plan(backend)? {
+                Plan::Direct => None,
+                Plan::Wrap(e) => Some(e),
+            }
+        } else {
+            None
+        };
+
         let (cwd, cwd_fell_back) = resolve_cwd(session, pane.as_ref());
         let init = if shellinit::is_disabled(&session.env) {
             None
         } else {
-            shellinit::for_shell(&config_dir, session.shell)
+            shellinit::for_shell(&config_dir, launch.shell)
         };
         // 셸 통합을 넣었으면 프롬프트마다 마커가 온다 — 첫 줄을 보낼 때를 그것으로 정한다.
         let expects_marker = init.is_some();
-        let spec = shell_spec(session, &cwd, restoring, init, cols, rows)?;
+        let program = crate::profiles::program_for(&profiles, &launch);
+        let mut spec = shell_spec(
+            session,
+            &launch,
+            program.as_deref(),
+            &cwd,
+            restoring,
+            init,
+            cols,
+            rows,
+        )?;
+        if let Some(e) = &elevator {
+            spec = elevation::wrap(spec, e);
+        }
         let start = session.start.trim().to_string();
 
         // 스크롤백과 AI 표시는 한 번 쓰면 비운다 —
@@ -320,7 +459,7 @@ pub fn pty_open(
             .and_then(|p| p.scrollback.take())
             .unwrap_or_default();
         let restore_ai = pane_mut.and_then(|p| p.ai.take());
-        (spec, start, restored, restore_ai, cwd_fell_back, expects_marker)
+        (spec, start, restored, restore_ai, cwd_fell_back, expects_marker, elevator)
     };
 
     let core = Arc::new(Mutex::new(TermCore::new(
@@ -344,6 +483,7 @@ pub fn pty_open(
     let on_exit_app = app.clone();
     let on_exit_pane = pane_id.clone();
     let meta_for_exit = meta.clone();
+    let tool_for_exit: Option<Tool> = elevator.as_ref().map(|e| e.tool);
 
     let pty = PtyHandle::spawn(
         spec,
@@ -390,11 +530,15 @@ pub fn pty_open(
         move |code| {
             // 셸이 끝나면 그 창에 대해 우리가 아는 것도 더 이상 유효하지 않다.
             meta_for_exit.lock().integration = false;
+            let reason = tool_for_exit
+                .filter(|t| elevation::is_cancelled(*t, code))
+                .map(|_| "elevationCancelled");
             let _ = on_exit_app.emit(
                 "pty://exit",
                 ExitEvent {
                     pane_id: on_exit_pane,
                     code,
+                    reason,
                 },
             );
         },
@@ -475,7 +619,16 @@ pub fn pty_open(
         banner,
         attached: false,
         resumed: restore_ai,
+        held: false,
     })
+}
+
+/// 띄우지 않고 기다리는 관리자 창의 머리글.
+fn held_banner(launch: &Launch) -> String {
+    format!(
+        "\r\n\u{1b}[33m관리자 창 · {} — 앱을 다시 켜면 관리자 셸은 저절로 띄우지 않습니다\u{1b}[0m\r\n",
+        launch.label()
+    )
 }
 
 /// xterm 이 사라질 때(세션 전환 등) 출력 채널만 떼어 놓는다. 셸은 계속 돈다.
@@ -585,7 +738,7 @@ mod tests {
     fn shell_integration_env_is_carried_into_the_spawn() {
         let s = session("/tmp");
         let init = shellinit::for_shell(std::path::Path::new("/tmp/rterm"), Shell::Wsl);
-        let spec = shell_spec(&s, "/tmp", false, init, 80, 24).expect("spec");
+        let spec = shell_spec(&s, &s.default_launch(), None, "/tmp", false, init, 80, 24).expect("spec");
         assert!(
             spec.env.iter().any(|(k, _)| k == "PROMPT_COMMAND"),
             "셸이 폴더를 알리게 하는 환경변수가 실려야 한다: {:?}",
@@ -603,7 +756,7 @@ mod tests {
             v: "내 것".into(),
         }];
         let init = shellinit::for_shell(std::path::Path::new("/tmp/rterm"), Shell::Wsl);
-        let spec = shell_spec(&s, "/tmp", false, init, 80, 24).expect("spec");
+        let spec = shell_spec(&s, &s.default_launch(), None, "/tmp", false, init, 80, 24).expect("spec");
         let last = spec
             .env
             .iter()
@@ -617,7 +770,102 @@ mod tests {
     fn ssh_without_a_host_is_rejected_before_spawning() {
         let mut s = session("/tmp");
         s.shell = Shell::Ssh;
-        assert!(shell_spec(&s, "/tmp", false, None, 80, 24).is_err());
+        assert!(shell_spec(&s, &s.default_launch(), None, "/tmp", false, None, 80, 24).is_err());
+    }
+
+    #[test]
+    fn an_elevated_pane_is_held_unless_the_user_just_opened_it() {
+        let admin = Launch {
+            elevated: true,
+            ..Launch::new(Shell::Pwsh)
+        };
+        assert!(should_hold(&admin, false, false), "다시 켤 때는 UAC 를 저절로 띄우지 않는다");
+        assert!(!should_hold(&admin, false, true), "방금 사용자가 연 창은 띄운다");
+        assert!(!should_hold(&admin, true, false), "앱이 이미 관리자면 UAC 가 없다");
+        assert!(!should_hold(&Launch::new(Shell::Pwsh), false, false), "사용자 창은 늘 띄운다");
+    }
+
+    #[test]
+    fn the_pane_launch_picks_the_shell_not_the_session() {
+        // 같은 세션 안에서도 창마다 다른 셸이 뜬다.
+        let mut s = session("/tmp");
+        s.shell = Shell::Cmd;
+        let spec = shell_spec(&s, &Launch::new(Shell::Wsl), None, "/tmp", false, None, 80, 24)
+            .expect("spec");
+        if cfg!(windows) {
+            assert!(spec.program.ends_with("wsl.exe"), "{}", spec.program);
+        } else {
+            assert_eq!(spec.program, "/bin/bash");
+        }
+    }
+
+    #[test]
+    fn a_detected_program_is_used_as_is() {
+        let s = session("/tmp");
+        let spec = shell_spec(
+            &s,
+            &Launch::new(Shell::Ssh),
+            Some("/opt/ssh"),
+            "/tmp",
+            false,
+            None,
+            80,
+            24,
+        );
+        // ssh 는 호스트가 없으면 띄우지 않는다 — 프로그램 경로와 상관없이.
+        assert!(spec.is_err());
+    }
+
+    #[test]
+    fn git_bash_stays_in_the_folder_it_was_opened_in() {
+        // 로그인 셸은 HOME 으로 `cd` 한다 — CHERE_INVOKING 이 있어야 지금 폴더에 머문다.
+        let s = session("/tmp");
+        let spec = shell_spec(
+            &s,
+            &Launch::new(Shell::Gitbash),
+            Some(r"C:\Program Files\Git\bin\bash.exe"),
+            "/tmp",
+            false,
+            None,
+            80,
+            24,
+        )
+        .expect("spec");
+        assert!(spec.env.iter().any(|(k, v)| k == "CHERE_INVOKING" && v == "1"));
+        if cfg!(windows) {
+            assert_eq!(spec.args, ["--login", "-i"]);
+        }
+    }
+
+    #[test]
+    fn the_powershell_prelude_quotes_every_value() {
+        let p = powershell_prelude(
+            &[("NAME".into(), "it's; rm -r".into())],
+            Some(r"C:\work\o'brien"),
+        );
+        assert_eq!(
+            p,
+            "[Environment]::SetEnvironmentVariable('NAME', 'it''s; rm -r'); \
+             Set-Location -LiteralPath 'C:\\work\\o''brien'; "
+        );
+    }
+
+    #[test]
+    fn the_prelude_goes_in_front_of_the_shell_integration_command() {
+        let init = vec![
+            "-NoLogo".to_string(),
+            "-NoExit".into(),
+            "-Command".into(),
+            ". 'C:\\rterm-init.ps1'".into(),
+        ];
+        let args = powershell_args(&init, "Set-Location -LiteralPath 'C:\\x'; ");
+        assert_eq!(args[3], "Set-Location -LiteralPath 'C:\\x'; . 'C:\\rterm-init.ps1'");
+        // 셸 통합을 껐어도 앞말은 실린다.
+        let args = powershell_args(&[], "Set-Location -LiteralPath 'C:\\x'; ");
+        assert_eq!(args, ["-NoLogo", "-NoExit", "-Command", "Set-Location -LiteralPath 'C:\\x'"]);
+        // 앞말이 없으면 예전 그대로.
+        assert_eq!(powershell_args(&[], ""), ["-NoLogo"]);
+        assert_eq!(powershell_args(&init, ""), init);
     }
 
     #[test]

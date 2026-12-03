@@ -3,7 +3,9 @@
 //! 판정은 전부 `rterm-core` 가 한다. 프론트엔드는 드래그 중에도
 //! `layout_merge_check` 를 불러 같은 규칙을 그대로 본다 — 규칙이 두 벌 존재하지 않는다.
 
-use rterm_core::{layout, MergeVerdict, PaneKind, Snapshot, SplitDir, SplitOrigin, TrackAxis};
+use rterm_core::{
+    layout, Launch, MergeVerdict, PaneKind, Session, Snapshot, SplitDir, SplitOrigin, TrackAxis,
+};
 use serde::Serialize;
 use tauri::State;
 
@@ -56,13 +58,18 @@ fn split_in(
         let session = snap
             .session_mut(session_id)
             .ok_or_else(|| "세션을 찾을 수 없습니다".to_string())?;
-        let from_terminal = session.pane(pane_id).is_some_and(|p| p.kind == PaneKind::Term);
+        // 나눠 준 터미널의 셸 — 권한은 뺀다(관리자는 물려주지 않는다).
+        let source_launch = session
+            .pane(pane_id)
+            .filter(|p| p.kind == PaneKind::Term)
+            .map(|p| session.launch_of(p).without_elevation());
         let new_id = layout::split(session, pane_id, dir).map_err(|e| e.to_string())?;
-        if from_terminal {
+        if let Some(launch) = source_launch {
             if let Some(fresh) = session.pane_mut(&new_id) {
                 fresh.split_from = Some(SplitOrigin {
                     pane_id: pane_id.to_string(),
                     cwd: origin_cwd,
+                    launch: Some(launch),
                 });
             }
         }
@@ -180,25 +187,84 @@ pub fn pane_close(
 /// 터미널을 나눠 생긴 블럭이면 나눠 준 터미널이 **지금** 서 있는 폴더에서 뜬다 — 탐색기로 열기와
 /// 같은 판정이다(셸이 지금 알려 주는 폴더 → 마지막으로 알던 폴더). 그 터미널이 그새 닫혔으면 나눌 때
 /// 재 둔 폴더, 그것도 없거나 쓸 수 없으면(WSL 쪽 경로·사라진 폴더·네트워크 경로) 세션 설정의 폴더.
+///
+/// `launch` 는 화면에서 고른 터미널 종류 · 권한(`⌄` 목록 · 새 세션 · 팔레트). 오지 않았으면
+/// [`default_launch_for`] — 화면의 "터미널 열기" 본 버튼에 적힌 것과 같은 규칙이다.
 #[tauri::command]
 pub fn pane_open_terminal(
     state: State<'_, AppState>,
     session_id: String,
     pane_id: String,
+    launch: Option<Launch>,
 ) -> Result<Snapshot, String> {
-    open_terminal_in(&state, &session_id, &pane_id)
+    open_terminal_in(&state, &session_id, &pane_id, launch)
 }
 
-fn open_terminal_in(state: &AppState, session_id: &str, pane_id: &str) -> Result<Snapshot, String> {
-    let origin = {
+/// 이 빈 블럭에 "터미널 열기" 를 누르면 뜨는 것.
+///
+/// 터미널을 나눠 생긴 블럭이면 나눠 준 터미널의 **셸** 을, 아니면 세션 기본값의 셸을 쓴다. **권한은
+/// 늘 세션 기본값** 이다 — 관리자 창을 나눴다고 새 칸이 저절로 관리자가 되지는 않는다(UAC 도 뜨지
+/// 않는다). 화면 `lib/launch.ts` 의 `defaultLaunchFor` 가 같은 규칙으로 버튼에 이름을 적는다.
+pub fn default_launch_for(session: &Session, pane_id: &str) -> Launch {
+    let default = session.default_launch();
+    let inherited = session
+        .pane(pane_id)
+        .and_then(|p| p.split_from.as_ref())
+        .and_then(|o| o.launch.clone());
+    match inherited {
+        Some(l) => Launch {
+            elevated: default.elevated,
+            ..l
+        }
+        .normalized(),
+        None => default,
+    }
+}
+
+fn open_terminal_in(
+    state: &AppState,
+    session_id: &str,
+    pane_id: &str,
+    launch: Option<Launch>,
+) -> Result<Snapshot, String> {
+    let (origin, launch) = {
         let snap = state.snapshot.lock();
-        snap.session(session_id)
-            .and_then(|s| s.pane(pane_id))
-            .and_then(|p| p.split_from.clone())
+        let session = snap
+            .session(session_id)
+            .ok_or_else(|| "세션을 찾을 수 없습니다".to_string())?;
+        let origin = session.pane(pane_id).and_then(|p| p.split_from.clone());
+        let launch = launch.unwrap_or_else(|| default_launch_for(session, pane_id));
+        (origin, launch)
     };
     let cwd = origin.and_then(|o| inherited_folder(state, &o));
     mutate(state, session_id, |s| {
-        layout::open_terminal(s, pane_id, cwd.as_deref()).map_err(|e| e.to_string())
+        layout::open_terminal_with(s, pane_id, cwd.as_deref(), &launch).map_err(|e| e.to_string())
+    })
+}
+
+/// 터미널 창의 셸 · 권한을 고친다. 앱을 다시 켜 기다리던 관리자 창을 "사용자 모드로 열기" 할 때 쓴다.
+/// 셸이 돌고 있는 창에는 쓰지 않는다 — 다음에 띄울 때부터의 값이다.
+#[tauri::command]
+pub fn pane_set_launch(
+    state: State<'_, AppState>,
+    session_id: String,
+    pane_id: String,
+    launch: Launch,
+) -> Result<Snapshot, String> {
+    if state.terminals.lock().get(&pane_id).is_some_and(|t| t.pty.is_alive()) {
+        return Err("돌고 있는 셸의 권한은 바꿀 수 없습니다".into());
+    }
+    let launch = launch.normalized();
+    mutate(&state, &session_id, |s| {
+        let pane = s
+            .pane_mut(&pane_id)
+            .ok_or_else(|| "창을 찾을 수 없습니다".to_string())?;
+        if pane.kind != PaneKind::Term {
+            return Err("터미널 창이 아닙니다".into());
+        }
+        pane.title = layout::terminal_title(&launch);
+        pane.launch = Some(launch);
+        Ok(())
     })
 }
 
@@ -399,7 +465,7 @@ mod tests {
         }
 
         fn open(&self, id: &str) -> Option<String> {
-            open_terminal_in(&self.state, &self.session_id, id).unwrap();
+            open_terminal_in(&self.state, &self.session_id, id, None).unwrap();
             self.pane(id).cwd
         }
     }
@@ -486,6 +552,73 @@ mod tests {
             .new_pane_id;
         assert_eq!(f.pane(&c).split_from, None);
         assert_eq!(f.open(&c), None);
+    }
+
+    fn set_launch(f: &Fixture, id: &str, launch: Launch) {
+        f.state.snapshot.lock().sessions[0].pane_mut(id).unwrap().launch = Some(launch);
+    }
+
+    fn admin(shell: rterm_core::Shell) -> Launch {
+        Launch {
+            elevated: true,
+            ..Launch::new(shell)
+        }
+    }
+
+    #[test]
+    fn a_split_block_follows_the_source_shell_but_never_its_admin_rights() {
+        // 관리자 창을 나눴다고 새 칸이 저절로 관리자가 되지는 않는다 — UAC 도 뜨지 않는다.
+        let f = Fixture::new("launch-inherit");
+        set_launch(&f, &f.term_id, admin(rterm_core::Shell::Cmd));
+        let b = f.split();
+        assert_eq!(
+            f.pane(&b).split_from.unwrap().launch,
+            Some(Launch::new(rterm_core::Shell::Cmd)),
+            "권한을 뺀 셸을 기억한다"
+        );
+        f.open(&b);
+        assert_eq!(f.pane(&b).launch, Some(Launch::new(rterm_core::Shell::Cmd)));
+    }
+
+    #[test]
+    fn admin_rights_for_a_split_block_come_from_the_session_default() {
+        // 세션 설정에서 "관리자로 열기" 를 켜 두었다면 그것은 사용자가 고른 것이다.
+        let f = Fixture::new("launch-session-admin");
+        set_launch(&f, &f.term_id, Launch::new(rterm_core::Shell::Gitbash));
+        let b = f.split();
+        f.state.snapshot.lock().sessions[0].elevated = true;
+        f.open(&b);
+        assert_eq!(f.pane(&b).launch, Some(admin(rterm_core::Shell::Gitbash)));
+    }
+
+    #[test]
+    fn a_block_that_was_not_split_from_a_terminal_uses_the_session_default() {
+        let f = Fixture::new("launch-default");
+        let b = f.split();
+        let c = split_in(&f.state, &f.session_id, &b, SplitDir::TopBottom)
+            .unwrap()
+            .new_pane_id;
+        f.state.snapshot.lock().sessions[0].set_default_launch(Launch {
+            shell: rterm_core::Shell::Wsl,
+            distro: Some("Debian".into()),
+            elevated: false,
+        });
+        let snap = f.state.snapshot.lock().clone();
+        assert_eq!(
+            default_launch_for(&snap.sessions[0], &c).distro.as_deref(),
+            Some("Debian")
+        );
+    }
+
+    #[test]
+    fn a_chosen_launch_beats_every_default() {
+        let f = Fixture::new("launch-chosen");
+        let b = f.split();
+        let chosen = admin(rterm_core::Shell::Powershell);
+        open_terminal_in(&f.state, &f.session_id, &b, Some(chosen.clone())).unwrap();
+        let pane = f.pane(&b);
+        assert_eq!(pane.launch, Some(chosen));
+        assert_eq!(pane.title, "powershell · 관리자 터미널");
     }
 
     #[test]

@@ -12,10 +12,13 @@ import { InlineEdit } from './InlineEdit';
 export function PaneHead({
   pane,
   full,
+  admin = false,
   onMenu,
 }: {
   pane: Pane;
   full: boolean;
+  /** 관리자 권한 터미널 — 배지를 단다. */
+  admin?: boolean;
   onMenu: (e: React.MouseEvent) => void;
 }) {
   const requestClosePane = useStore((s) => s.requestClosePane);
@@ -82,6 +85,11 @@ export function PaneHead({
         </div>
       )}
 
+      {admin && (
+        <div className="pane__admin" title="관리자 권한으로 도는 터미널">
+          🛡 관리자
+        </div>
+      )}
       {resuming && (
         <div className="pane__resume" title={`앱을 다시 켜며 ${resuming} 대화를 이어 붙이는 중`}>
           ↻ {resuming} 이어가는 중

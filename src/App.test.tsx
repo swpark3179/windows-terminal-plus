@@ -257,7 +257,11 @@ describe('새 세션', () => {
     fireEvent.keyDown(nameInput(), { key: 'Enter' });
 
     await expectFullTerminalSession();
-    expect(backend.lastArgs('session_create')).toEqual({ name: '배포 · stg' });
+    // 앱 기본값(pwsh · 사용자 모드)이 채워진 채로 나간다.
+    expect(backend.lastArgs('session_create')).toEqual({
+      name: '배포 · stg',
+      launch: { shell: 'pwsh', distro: null, elevated: false },
+    });
     // 방금 띄운 터미널을 설정 모달이 곧바로 덮어 버리면 안 된다.
     expect(useStore.getState().settings).toBe(false);
     // 고른 창은 그 터미널이어야 Ctrl+Shift+F · Ctrl+휠 이 곧바로 듣는다.
@@ -273,7 +277,7 @@ describe('새 세션', () => {
     fireEvent.click(screen.getByText('생성'));
 
     await expectFullTerminalSession();
-    expect(backend.lastArgs('session_create')).toEqual({ name: '로그 보기' });
+    expect(backend.lastArgs('session_create')).toMatchObject({ name: '로그 보기' });
   });
 
   it('한글 조합 중의 엔터는 만들기가 아니라 글자 확정이다', async () => {
@@ -434,12 +438,13 @@ describe('나눈 자리에서 여는 터미널', () => {
   const openTerminalThere = () =>
     fireEvent.click(within(paneEl(SPLIT_PANE)).getByText('▮ 터미널 열기'));
 
-  const hint = () => within(paneEl(SPLIT_PANE)).queryByText(/터미널은 나눠 준 터미널의 폴더에서 시작합니다/);
+  const hint = () =>
+    within(paneEl(SPLIT_PANE)).queryByText(/터미널은 나눠 준 터미널\(pwsh\)의 폴더에서 시작합니다/);
 
   it('나눠 준 터미널의 폴더에서 시작하고, 무엇이 일어날지 미리 알려 준다', async () => {
     await splitTheTerminal();
 
-    expect(hint()).toHaveTextContent(`터미널은 나눠 준 터미널의 폴더에서 시작합니다 · ${TERM_CWD}`);
+    expect(hint()).toHaveTextContent(`터미널은 나눠 준 터미널(pwsh)의 폴더에서 시작합니다 · ${TERM_CWD}`);
 
     openTerminalThere();
 

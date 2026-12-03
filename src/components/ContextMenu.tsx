@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef } from 'react';
 import { useExitMotion } from '../lib/motion';
+import { defaultLaunchFor, shortLabel } from '../lib/launch';
 import { headingText, paneHeading } from '../lib/paneTitle';
 import { terminalClipboard } from '../lib/terminalRegistry';
 import { activeSession, useStore } from '../state/store';
@@ -36,6 +37,7 @@ export function ContextMenu() {
   const startMerge = useStore((s) => s.startMerge);
   const startSwap = useStore((s) => s.startSwap);
   const openTerminal = useStore((s) => s.openTerminal);
+  const openTerminalMenu = useStore((s) => s.openTerminalMenu);
   const openPicker = useStore((s) => s.openPicker);
   const openNewFile = useStore((s) => s.openNewFile);
   const requestClosePane = useStore((s) => s.requestClosePane);
@@ -193,7 +195,21 @@ export function ContextMenu() {
 
     if (pane.kind === 'empty') {
       items.push(
-        { key: 'term', icon: '▮', label: '터미널 열기', run: () => void openTerminal(ctx.id) },
+        {
+          key: 'term',
+          icon: '▮',
+          label: (() => {
+            const l = defaultLaunchFor(session, ctx.id);
+            return `터미널 열기 (기본: ${l.elevated ? '🛡 ' : ''}${shortLabel(l)})`;
+          })(),
+          run: () => void openTerminal(ctx.id),
+        },
+        {
+          key: 'term-other',
+          icon: '⌄',
+          label: '다른 터미널로 열기…',
+          run: () => openTerminalMenu(ctx.id, { x: ctx.x, y: ctx.y }),
+        },
         { key: 'file', icon: '◫', label: '파일 열기…', run: () => openPicker(ctx.id) },
         { key: 'new', icon: '✚', label: '새 파일 만들기…', run: () => openNewFile(ctx.id) },
       );

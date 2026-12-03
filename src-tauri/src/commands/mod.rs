@@ -8,10 +8,12 @@ pub mod pty;
 pub mod reveal;
 pub mod session;
 
-use rterm_core::{Session, Snapshot};
+use rterm_core::{Defaults, Session, Snapshot};
 use serde::Serialize;
 use tauri::State;
 
+use crate::elevation::ElevationView;
+use crate::profiles::ProfileInfo;
 use crate::state::AppState;
 
 /// 앱이 처음 뜰 때 한 번 내려가는 초기 상태.
@@ -23,6 +25,18 @@ pub struct Boot {
     pub restored: bool,
     pub home: String,
     pub snapshot_path: String,
+    /// 이 PC 에 깔린 터미널 — "터미널 열기" 의 ⌄ 목록 · 새 세션 · 설정이 쓴다.
+    pub profiles: Vec<ProfileInfo>,
+    /// 관리자 창을 띄울 수단. 없으면 화면이 관리자 선택지를 흐리게 두고 까닭을 보여 준다.
+    pub elevation: ElevationView,
+}
+
+/// 다시 훑은 결과 (`profiles_refresh`).
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Probed {
+    pub profiles: Vec<ProfileInfo>,
+    pub elevation: ElevationView,
 }
 
 /// 세션 하나를 고쳐 쓰고, 저장한 뒤, 새 스냅샷을 돌려주는 공통 흐름.
@@ -57,7 +71,33 @@ pub fn app_boot(state: State<'_, AppState>) -> Boot {
         restored,
         home: state.home.clone(),
         snapshot_path: state.snapshot_path().to_string_lossy().to_string(),
+        profiles: state.profiles.lock().clone(),
+        elevation: state.elevation.lock().view(),
     }
+}
+
+/// 설치된 터미널과 관리자 창 수단을 다시 훑는다 (설정의 `다시 찾기`).
+#[tauri::command]
+pub fn profiles_refresh(state: State<'_, AppState>) -> Probed {
+    state.rescan();
+    Probed {
+        profiles: state.profiles.lock().clone(),
+        elevation: state.elevation.lock().view(),
+    }
+}
+
+/// 앱 전체 기본값을 바꾼다 — 새 세션의 터미널 종류 · 권한, 관리자 창 도구, 위험 안내 확인.
+#[tauri::command]
+pub fn defaults_update(state: State<'_, AppState>, defaults: Defaults) -> Snapshot {
+    {
+        let mut snap = state.snapshot.lock();
+        snap.defaults = Defaults {
+            launch: defaults.launch.normalized(),
+            ..defaults
+        };
+    }
+    state.persist();
+    read_snapshot(&state)
 }
 
 /// 스크롤백까지 포함해 즉시 기록한다. 창을 닫기 직전과 주기적 저장에 쓰인다.
@@ -72,7 +112,9 @@ pub fn snapshot_reset(state: State<'_, AppState>) -> Snapshot {
     state.kill_all();
     {
         let mut snap = state.snapshot.lock();
-        *snap = Snapshot::seed(&state.home);
+        // 설정(앱 기본값)은 세션이 아니다 — 초기화해도 남긴다.
+        let defaults = snap.defaults.clone();
+        *snap = Snapshot::seed_with(&state.home, defaults);
     }
     state.persist();
     read_snapshot(&state)

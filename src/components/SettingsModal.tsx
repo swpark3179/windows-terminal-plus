@@ -1,14 +1,17 @@
 import { useEffect, useRef, useState, type ComponentProps } from 'react';
 
+import { FALLBACK_DEFAULTS, elevationVerdict, normalizeLaunch, sessionLaunch, toolName } from '../lib/launch';
 import { activeSession, useStore } from '../state/store';
 import {
   DOT_COLORS,
-  SHELL_LABELS,
   type AiKind,
+  type Defaults,
+  type ElevationBackend,
   type EnvVar,
+  type Launch,
   type Session,
-  type Shell,
 } from '../state/types';
+import { LaunchFields } from './LaunchFields';
 import { TextField } from './TextField';
 import { useExitMotion } from '../lib/motion';
 
@@ -22,30 +25,56 @@ import { useExitMotion } from '../lib/motion';
 interface Draft {
   name: string;
   cwd: string;
-  shell: Shell;
+  /** 이 세션의 "터미널 열기" 기본값 — 셸 · WSL 배포판 · 관리자. */
+  launch: Launch;
   start: string;
   sshHost: string;
   env: EnvVar[];
+  /** 앱 전체 기본값 — 새 세션의 터미널과 관리자 창 도구. 세션이 아니라 앱의 것이다. */
+  appLaunch: Launch;
+  backend: ElevationBackend;
 }
 
-const EMPTY_DRAFT: Draft = { name: '', cwd: '', shell: 'pwsh', start: '', sshHost: '', env: [] };
+const EMPTY_DRAFT: Draft = {
+  name: '',
+  cwd: '',
+  launch: { shell: 'pwsh', distro: null, elevated: false },
+  start: '',
+  sshHost: '',
+  env: [],
+  appLaunch: { shell: 'pwsh', distro: null, elevated: false },
+  backend: 'auto',
+};
 
-function draftOf(session: Session): Draft {
+function draftOf(session: Session, defaults: Defaults): Draft {
   return {
     name: session.name,
     cwd: session.cwd,
-    shell: session.shell,
+    launch: sessionLaunch(session),
     start: session.start,
     sshHost: session.sshHost,
     // 환경변수는 줄 단위로 고쳐지므로 세션의 배열과 같은 객체를 나눠 쓰면 안 된다.
     env: session.env.map((e) => ({ ...e })),
+    appLaunch: normalizeLaunch(defaults.launch),
+    backend: defaults.elevationBackend,
   };
 }
 
-/** 저장하지 않은 변경이 있는가. 키 순서가 `draftOf` 하나로 정해지므로 문자열 비교로 충분하다. */
-function changed(session: Session, draft: Draft): boolean {
-  return JSON.stringify(draftOf(session)) !== JSON.stringify(draft);
+/** 앱 기본값 몫만 — 세션 몫과 따로 저장한다. */
+function defaultsPart(d: Draft) {
+  return JSON.stringify([normalizeLaunch(d.appLaunch), d.backend]);
 }
+
+/** 저장하지 않은 변경이 있는가. 키 순서가 `draftOf` 하나로 정해지므로 문자열 비교로 충분하다. */
+function changed(session: Session, defaults: Defaults, draft: Draft): boolean {
+  return JSON.stringify(draftOf(session, defaults)) !== JSON.stringify(draft);
+}
+
+const BACKEND_LABELS: Record<ElevationBackend, string> = {
+  auto: '자동 · 윈도우 sudo(인라인) → gsudo',
+  sudo: '윈도우 sudo (인라인 모드)',
+  gsudo: 'gsudo',
+};
 
 /**
  * 설정 화면의 입력칸.
@@ -65,7 +94,12 @@ export function SettingsModal() {
   const close = useStore((s) => s.closeSettings);
   const patch = useStore((s) => s.patchSession);
   const flash = useStore((s) => s.flash);
+  const saveDefaults = useStore((s) => s.saveDefaults);
+  const rescanProfiles = useStore((s) => s.rescanProfiles);
+  const elevation = useStore((s) => s.elevation);
+  const profileCount = useStore((s) => s.profiles.length);
   const session = activeSession(snapshot);
+  const defaults = snapshot?.defaults ?? FALLBACK_DEFAULTS;
 
   const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT);
   // 엔터 저장은 방금 친 값까지 담아 나가야 한다. 다음 렌더를 기다릴 수 없으므로 ref 도 함께 든다.
@@ -77,7 +111,7 @@ export function SettingsModal() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!open || !session) return;
-    draftRef.current = draftOf(session);
+    draftRef.current = draftOf(session, defaults);
     setDraft(draftRef.current);
   }, [open, sessionId]);
 
@@ -89,26 +123,36 @@ export function SettingsModal() {
   };
   const setEnv = (env: EnvVar[]) => edit({ env });
 
-  const dirty = changed(session, draft);
+  const dirty = changed(session, defaults, draft);
 
   const save = () => {
     const d = draftRef.current;
+    const launch = normalizeLaunch(d.launch);
     void patch({
       // 이름을 지운 채 저장해도 이름 없는 세션이 되지는 않는다.
       name: d.name.trim() || session.name,
       cwd: d.cwd.trim(),
-      shell: d.shell,
+      shell: launch.shell,
+      launch,
       start: d.start,
       sshHost: d.sshHost.trim(),
       env: d.env,
     });
+    // 앱 기본값은 바뀐 때만 — 위험 안내 확인(`elevationAck`)은 그대로 이어 간다.
+    if (defaultsPart(d) !== defaultsPart(draftOf(session, defaults))) {
+      void saveDefaults({
+        ...defaults,
+        launch: normalizeLaunch(d.appLaunch),
+        elevationBackend: d.backend,
+      });
+    }
     close();
     flash('세션 설정 저장 · 다음에 여는 터미널부터 적용');
   };
 
   /** 닫기 · ✕ · 바깥 누르기 — 초안을 버린다. 세션은 손대지 않는다. */
   const cancel = () => {
-    const discarded = changed(session, draftRef.current);
+    const discarded = changed(session, defaults, draftRef.current);
     close();
     if (discarded) flash('세션 설정 · 변경 사항을 저장하지 않고 닫았습니다');
   };
@@ -165,20 +209,13 @@ export function SettingsModal() {
                 <span className="field__label">작업 디렉터리</span>
                 <DraftField value={draft.cwd} onCommit={(cwd) => edit({ cwd })} onSubmit={save} />
               </label>
-              <label className="field">
-                <span className="field__label">셸</span>
-                <select
-                  value={draft.shell}
-                  onChange={(e) => edit({ shell: e.target.value as Shell })}
-                >
-                  {(Object.keys(SHELL_LABELS) as Shell[]).map((s) => (
-                    <option key={s} value={s}>
-                      {SHELL_LABELS[s]}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              {draft.shell === 'ssh' ? (
+              <LaunchFields
+                label="셸"
+                value={draft.launch}
+                backend={draft.backend}
+                onChange={(launch) => edit({ launch })}
+              />
+              {draft.launch.shell === 'ssh' ? (
                 <label className="field field--mono">
                   <span className="field__label">SSH 호스트</span>
                   <DraftField
@@ -201,7 +238,52 @@ export function SettingsModal() {
               )}
             </div>
             <div className="settings__note">
-              저장한 설정은 다음에 여는 터미널부터 적용됩니다
+              저장한 설정은 다음에 여는 터미널부터 적용됩니다 · 이미 열린 창은 그대로입니다
+            </div>
+          </section>
+
+          <section>
+            <div className="env-head">
+              <div className="settings__section-label" style={{ marginBottom: 0 }}>
+                앱 기본값 · 새 세션
+              </div>
+              <div className="spacer" />
+              <button
+                className="small-btn"
+                title="설치된 터미널과 관리자 창 도구를 다시 찾습니다"
+                onClick={() => void rescanProfiles()}
+              >
+                ↻ 다시 찾기
+              </button>
+            </div>
+            <div className="settings__grid">
+              <LaunchFields
+                label="새 세션의 셸"
+                value={draft.appLaunch}
+                backend={draft.backend}
+                ssh={false}
+                onChange={(appLaunch) => edit({ appLaunch })}
+              />
+              <label className="field">
+                <span className="field__label">관리자 창 도구</span>
+                <select
+                  value={draft.backend}
+                  onChange={(e) => edit({ backend: e.target.value as ElevationBackend })}
+                >
+                  {(Object.keys(BACKEND_LABELS) as ElevationBackend[]).map((b) => (
+                    <option key={b} value={b}>
+                      {BACKEND_LABELS[b]}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            <div className="settings__note elevation-status">
+              {(() => {
+                const v = elevationVerdict(elevation, { ...defaults, elevationBackend: draft.backend });
+                const head = `찾은 터미널 ${profileCount}개 · 관리자 창: ${toolName(v, !!elevation?.appElevated)}`;
+                return v.ok || elevation?.appElevated ? head : `${head} — ${v.reason ?? ''}`;
+              })()}
             </div>
           </section>
 
@@ -259,7 +341,7 @@ export function SettingsModal() {
               ))}
             </div>
             <div className="settings__note">
-              {draft.shell === 'ssh'
+              {draft.launch.shell === 'ssh'
                 ? 'SSH 세션은 원격 셸이라 작업 폴더를 기억하지 못합니다'
                 : '창마다 마지막 작업 폴더와 실행 중이던 claude / codex 를 기억했다가 다시 띄웁니다'}
             </div>

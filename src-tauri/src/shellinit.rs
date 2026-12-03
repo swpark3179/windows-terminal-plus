@@ -51,7 +51,7 @@ pub fn for_shell(config_dir: &Path, shell: Shell) -> Option<ShellInit> {
     match shell {
         // 프로필이 먼저 로드되고 그다음 우리 스크립트가 dot-source 된다 —
         // 그래야 사용자가 정의한 prompt 를 감쌀 수 있다. `-NoExit` 로 대화형은 그대로 유지.
-        Shell::Pwsh if cfg!(windows) => {
+        Shell::Pwsh | Shell::Powershell if cfg!(windows) => {
             let path = script_path(config_dir);
             Some(ShellInit {
                 args: vec![
@@ -67,7 +67,7 @@ pub fn for_shell(config_dir: &Path, shell: Shell) -> Option<ShellInit> {
         // cmd 는 파일도 인자도 필요 없다. $e=ESC, $P=현재 폴더, $G=`>`.
         Shell::Cmd if cfg!(windows) => Some(ShellInit {
             args: Vec::new(),
-            env: vec![("PROMPT".into(), r"$e]9;9;$P$e\$P$G".into())],
+            env: vec![("PROMPT".into(), CMD_PROMPT.into())],
         }),
 
         // WSL 과 (테스트가 도는) 비윈도우 bash. WSLENV 에 얹어야 값이 리눅스 쪽으로 넘어간다.
@@ -85,12 +85,33 @@ pub fn for_shell(config_dir: &Path, shell: Shell) -> Option<ShellInit> {
             })
         }
 
+        // Git Bash(MSYS)는 `$PWD` 가 `/c/work` 꼴이다. `pwd -W` 가 윈도우 경로(`C:/work`)를 주고,
+        // 구분자를 `\` 로 바꿔 찍는다 — cmd · pwsh 가 알리는 모양과 같아야 탐색기 · 나눈 칸이 그대로 쓴다.
+        Shell::Gitbash if cfg!(windows) => Some(ShellInit {
+            args: Vec::new(),
+            env: vec![("PROMPT_COMMAND".into(), GITBASH_PROMPT_COMMAND.into())],
+        }),
+
         // 원격 셸은 우리 것이 아니다. 환경변수도 ssh 를 건너가지 않는다.
         Shell::Ssh => None,
 
         // 비윈도우의 pwsh/cmd 갈래 — 개발·테스트용이라 건드리지 않는다.
         _ => None,
     }
+}
+
+/// Git Bash 의 프롬프트마다 윈도우 경로로 폴더를 알린다. 변수 이름은 사용자 것과 부딪히지 않게.
+pub const GITBASH_PROMPT_COMMAND: &str =
+    r#"__rterm_cwd=$(pwd -W); printf '\033]9;9;%s\033\\' "${__rterm_cwd//\//\\}""#;
+
+/// cmd 의 프롬프트. $e=ESC, $P=현재 폴더, $G=`>`.
+pub const CMD_PROMPT: &str = r"$e]9;9;$P$e\$P$G";
+
+/// 관리자 cmd 에 셸 통합을 **인자로** 싣는다 (`/K prompt …`).
+///
+/// 권한 상승 도구가 환경변수를 관리자 프로세스에 넘기는지는 도구마다 다르다. 인자는 반드시 넘어간다.
+pub fn cmd_prompt_args() -> Vec<String> {
+    vec!["/K".into(), format!("prompt {CMD_PROMPT}")]
 }
 
 /// 이미 있는 WSLENV 를 지우지 않고 뒤에 이어 붙인다. `/u` = 윈도우에서 WSL 로 들어갈 때만.
@@ -124,6 +145,19 @@ mod tests {
         assert_eq!(k, "PROMPT_COMMAND");
         assert!(v.contains("9;9"), "OSC 9;9 를 찍어야 한다: {v}");
         assert!(v.contains("$PWD"));
+    }
+
+    #[test]
+    fn git_bash_reports_a_windows_path_with_backslashes() {
+        // `pwd -W` 는 `C:/work` 를 준다. 구분자를 바꿔 cmd · pwsh 와 같은 모양으로 알린다.
+        assert!(GITBASH_PROMPT_COMMAND.contains("pwd -W"));
+        assert!(GITBASH_PROMPT_COMMAND.contains("9;9"));
+        assert!(GITBASH_PROMPT_COMMAND.contains(r#"${__rterm_cwd//\//\\}"#));
+    }
+
+    #[test]
+    fn the_admin_cmd_carries_its_prompt_as_an_argument() {
+        assert_eq!(cmd_prompt_args(), ["/K".to_string(), format!("prompt {CMD_PROMPT}")]);
     }
 
     #[test]

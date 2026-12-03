@@ -739,6 +739,7 @@ fn opening_a_terminal_consumes_the_split_origin() {
     s.pane_mut(&b).unwrap().split_from = Some(rterm_core::SplitOrigin {
         pane_id: a.clone(),
         cwd: Some("C:/work".into()),
+        launch: None,
     });
 
     layout::open_terminal(&mut s, &b, Some("C:/work")).expect("빈 블럭에 열린다");
@@ -753,7 +754,7 @@ fn the_split_origin_travels_with_the_block_when_swapped() {
     let a = s.panes[0].id.clone();
     occupy(&mut s, &a, PaneKind::Term);
     let b = split(&mut s, &a, SplitDir::LeftRight).unwrap();
-    let origin = rterm_core::SplitOrigin { pane_id: a.clone(), cwd: None };
+    let origin = rterm_core::SplitOrigin { pane_id: a.clone(), cwd: None, launch: None };
     s.pane_mut(&b).unwrap().split_from = Some(origin.clone());
 
     swap(&mut s, &a, &b).unwrap();
@@ -770,6 +771,7 @@ fn the_split_origin_is_saved_in_camel_case_and_old_snapshots_still_load() {
     s.pane_mut(&b).unwrap().split_from = Some(rterm_core::SplitOrigin {
         pane_id: a.clone(),
         cwd: Some("C:/work".into()),
+        launch: None,
     });
 
     let json = serde_json::to_string(s.pane(&b).unwrap()).unwrap();

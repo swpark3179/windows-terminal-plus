@@ -15,27 +15,126 @@ pub fn uid(prefix: &str) -> String {
     format!("{prefix}{:x}{:x}", nanos & 0xffff_ffff, n & 0xfff)
 }
 
-/// 디자인 설정 모달의 셸 select 값.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// 터미널 종류 — 어떤 셸을 띄우는가.
+///
+/// `Pwsh` 는 PowerShell 7 이고, 그것이 없는 PC 에서는 Windows PowerShell 로 물러난다(옛 스냅샷이
+/// 그렇게 적혀 있다). 5.1 을 콕 집어 쓰고 싶으면 `Powershell` 이다.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Shell {
     #[default]
     Pwsh,
+    /// Windows PowerShell 5.1 (`powershell.exe`).
+    Powershell,
     Cmd,
     Wsl,
+    /// Git for Windows 의 bash.
+    Gitbash,
     Ssh,
 }
 
 impl Shell {
-    /// 창 제목·상태 표시에 쓰는 짧은 이름. 설정 모달의 select 값과 같다.
+    /// 창 제목·상태 표시에 쓰는 짧은 이름.
     pub fn label(self) -> &'static str {
         match self {
             Shell::Pwsh => "pwsh",
+            Shell::Powershell => "powershell",
             Shell::Cmd => "cmd",
             Shell::Wsl => "wsl",
+            Shell::Gitbash => "bash",
             Shell::Ssh => "ssh",
         }
     }
+
+    /// 관리자 권한으로 띄울 수 있는가. ssh 는 남의 기계라 이쪽 권한이 뜻이 없다.
+    pub fn can_elevate(self) -> bool {
+        !matches!(self, Shell::Ssh)
+    }
+}
+
+/// 터미널 하나를 **무엇으로, 어떤 권한으로** 띄울지.
+///
+/// 새 세션 · 빈 블럭의 "터미널 열기" · 세션 설정 · 앱 기본값이 모두 이 모양을 주고받는다.
+/// 창에도 적어 두어 다시 켤 때 같은 셸 · 같은 권한으로 되살린다.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Launch {
+    #[serde(default)]
+    pub shell: Shell,
+    /// WSL 배포판 이름. `None` 이면 기본 배포판. WSL 이 아니면 늘 `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub distro: Option<String>,
+    /// 관리자 권한으로 띄우는가.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub elevated: bool,
+}
+
+impl Launch {
+    pub fn new(shell: Shell) -> Self {
+        Launch {
+            shell,
+            distro: None,
+            elevated: false,
+        }
+    }
+
+    /// 말이 되지 않는 조합을 걷어 낸다 — WSL 이 아닌데 배포판, 빈 배포판 이름, 관리자 ssh.
+    pub fn normalized(mut self) -> Self {
+        if self.shell != Shell::Wsl {
+            self.distro = None;
+        }
+        self.distro = self
+            .distro
+            .map(|d| d.trim().to_string())
+            .filter(|d| !d.is_empty());
+        if !self.shell.can_elevate() {
+            self.elevated = false;
+        }
+        self
+    }
+
+    /// 권한만 뺀 것. 나눈 칸은 나눠 준 터미널의 셸을 따르되 권한은 물려받지 않는다 —
+    /// 관리자는 늘 사용자가 직접 고른다.
+    pub fn without_elevation(&self) -> Self {
+        Launch {
+            elevated: false,
+            ..self.clone()
+        }
+    }
+
+    /// 제목줄에 쓰는 이름. WSL 배포판을 골랐으면 그 이름(`Ubuntu`).
+    pub fn label(&self) -> String {
+        match (&self.shell, &self.distro) {
+            (Shell::Wsl, Some(d)) => d.clone(),
+            (shell, _) => shell.label().to_string(),
+        }
+    }
+}
+
+/// 관리자 창을 띄울 때 쓸 도구. `Auto` 는 쓸 수 있는 것을 알아서 고른다
+/// (윈도우 내장 sudo 의 인라인 모드 → gsudo).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ElevationBackend {
+    #[default]
+    Auto,
+    Sudo,
+    Gsudo,
+}
+
+/// 앱 전체 기본값 — 새 세션이 이 값으로 시작한다. 세션마다의 기본값은 세션 설정에 따로 있다.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Defaults {
+    /// 새 세션의 터미널 종류와 권한.
+    #[serde(default)]
+    pub launch: Launch,
+    /// 관리자 창을 띄울 때 쓸 도구.
+    #[serde(default)]
+    pub elevation_backend: ElevationBackend,
+    /// 관리자 창의 위험 안내를 읽고 확인했는가. 처음 관리자 창을 열 때 한 번만 묻는다.
+    #[serde(default)]
+    pub elevation_ack: bool,
 }
 
 /// 창에 들어갈 수 있는 것. 디자인의 empty/term/md/text 에 이미지 뷰어를 더했다.
@@ -181,6 +280,9 @@ pub struct SplitOrigin {
     /// 나눌 때 그 터미널이 서 있던 폴더 — 그 터미널이 그새 닫혔을 때만 쓰는 예비값.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
+    /// 나눌 때 그 터미널의 셸(권한은 뺀 것) — 역시 그 터미널이 그새 닫혔을 때의 예비값.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch: Option<Launch>,
 }
 
 /// 하나의 창(블럭). `r/c/rs/cs` 는 `grid-area: r / c / span rs / span cs` 와 1:1 대응.
@@ -211,6 +313,10 @@ pub struct Pane {
     /// 터미널 패널: 스냅샷을 찍을 때 이 창에서 돌고 있던 AI CLI.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ai: Option<AiKind>,
+    /// 터미널 패널: 이 창을 어떤 셸 · 권한으로 열었는가. 옛 스냅샷에는 없다 —
+    /// 그때는 세션 기본값의 셸을 사용자 권한으로 띄운다(`Session::launch_of`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch: Option<Launch>,
     /// 빈 블럭: 터미널을 나눠 생겼다면 나눠 준 창. 여기에 무엇인가 열면 지워진다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub split_from: Option<SplitOrigin>,
@@ -259,6 +365,7 @@ impl Pane {
             alive: false,
             cwd: None,
             ai: None,
+            launch: None,
             split_from: None,
             path: None,
             content: None,
@@ -286,7 +393,14 @@ pub struct Session {
     pub id: String,
     pub name: String,
     pub cwd: String,
+    /// 이 세션에서 "터미널 열기" 를 누르면 뜨는 셸 (세션 기본값).
     pub shell: Shell,
+    /// `wsl` 셸일 때의 배포판. 없으면 기본 배포판.
+    #[serde(default)]
+    pub distro: Option<String>,
+    /// 이 세션의 "터미널 열기" 를 관리자 권한으로 띄우는가 (세션 기본값).
+    #[serde(default)]
+    pub elevated: bool,
     /// 스폰 직후 stdin 으로 흘려보낼 시작 명령.
     #[serde(default)]
     pub start: String,
@@ -317,6 +431,8 @@ impl Session {
             name: name.into(),
             cwd: cwd.into(),
             shell: Shell::default(),
+            distro: None,
+            elevated: false,
             start: String::new(),
             ssh_host: String::new(),
             color,
@@ -324,6 +440,33 @@ impl Session {
             grid: Grid::default(),
             panes: vec![Pane::empty(1, 1, 1, 1)],
             full_pane_id: None,
+        }
+    }
+
+    /// 이 세션에서 "터미널 열기" 를 누르면 뜨는 것.
+    pub fn default_launch(&self) -> Launch {
+        Launch {
+            shell: self.shell,
+            distro: self.distro.clone(),
+            elevated: self.elevated,
+        }
+        .normalized()
+    }
+
+    /// 세션 기본값을 바꾼다. 이미 열린 창은 그대로다 — 다음에 여는 터미널부터.
+    pub fn set_default_launch(&mut self, launch: Launch) {
+        let launch = launch.normalized();
+        self.shell = launch.shell;
+        self.distro = launch.distro;
+        self.elevated = launch.elevated;
+    }
+
+    /// 이 창을 띄울 셸 · 권한. 옛 스냅샷의 창(적힌 것이 없음)은 세션 셸을 **사용자 권한**으로 —
+    /// 그 창이 관리자였던 적은 없다.
+    pub fn launch_of(&self, pane: &Pane) -> Launch {
+        match &pane.launch {
+            Some(l) => l.clone().normalized(),
+            None => self.default_launch().without_elevation(),
         }
     }
 

@@ -64,6 +64,30 @@ const BELL_FLASH_MS = 140;
  */
 const CLEAR_BUFFER_SEQ = '\x1b[H\x1b[2J\x1b[3J';
 
+/**
+ * 관리자 창이 셸 없이 멈춰 있는 까닭 — 그 위에 "관리자로 다시 열기 · 사용자 모드로 열기" 를 띄운다.
+ *
+ * - `held`: 앱을 다시 켜며(또는 복제한 세션에서) 관리자 셸을 저절로 띄우지 않았다.
+ * - `cancelled`: UAC 확인을 취소했다.
+ * - `failed`: 띄울 도구가 없거나 띄우다 실패했다.
+ */
+type Blocked = 'held' | 'cancelled' | 'failed';
+
+const BLOCKED_TEXT: Record<Blocked, { title: string; hint: string }> = {
+  held: {
+    title: '관리자 터미널 · 아직 열지 않았습니다',
+    hint: '앱을 다시 켜면 관리자 창은 저절로 열지 않습니다 — UAC 확인이 한꺼번에 뜨지 않게.',
+  },
+  cancelled: {
+    title: '관리자 권한 확인이 취소되었습니다',
+    hint: '다시 열면 UAC 확인이 한 번 더 뜹니다.',
+  },
+  failed: {
+    title: '관리자 터미널을 열 수 없습니다',
+    hint: '까닭은 위에 적혀 있습니다. 사용자 모드로 열 수 있습니다.',
+  },
+};
+
 export function TerminalPane({ pane, sessionId }: { pane: Pane; sessionId: string }) {
   const hostRef = useRef<HTMLDivElement>(null);
   /** 벨을 알릴 곳 — 창의 눈에 보이는 테두리는 `.term-body` 다. */
@@ -72,7 +96,9 @@ export function TerminalPane({ pane, sessionId }: { pane: Pane; sessionId: strin
   const fitRef = useRef<FitAddon | null>(null);
   // 스크롤 막대에 넘겨줄 인스턴스. ref 로는 막대가 붙을 때를 알 수 없어 상태로도 들고 있는다.
   const [terminal, setTerminal] = useState<Terminal | null>(null);
+  const [blocked, setBlocked] = useState<Blocked | null>(null);
   const refresh = useStore((s) => s.refresh);
+  const reopenTerminal = useStore((s) => s.reopenTerminal);
 
   // 터미널 수명은 패널 id 에 묶인다. 스냅샷이 갱신돼도 다시 만들지 않는다.
   useEffect(() => {
@@ -448,9 +474,22 @@ export function TerminalPane({ pane, sessionId }: { pane: Pane; sessionId: strin
     };
 
     let resumeTimer: ReturnType<typeof setTimeout> | undefined;
-    void openPty(sessionId, pane.id, term.cols, term.rows, channel)
+    // 사용자가 방금 관리자로 연 창만 관리자 셸을 띄운다 — 다시 켤 때는 Rust 가 `held` 로 기다린다.
+    const elevate = !!useStore.getState().elevateOnce[pane.id];
+    const elevated = !!pane.launch?.elevated;
+    void openPty(sessionId, pane.id, term.cols, term.rows, channel, elevate)
       .then((res) => {
+        // 한 번 띄웠으면 표시를 지운다 — 다음에 화면을 다시 붙일 때 UAC 를 다시 띄우지 않게.
+        if (elevate) useStore.getState().clearElevateOnce(pane.id);
         if (disposed) return;
+        if (res.held) {
+          // 지난 화면만 보여 주고 셸은 띄우지 않았다 — 덮개가 버튼으로 묻는다.
+          const replay = res.restored + res.banner;
+          if (replay) term.write(replay, resyncViewport);
+          restoreDone = true;
+          setBlocked('held');
+          return;
+        }
         if (res.resumed) {
           useStore.getState().setResuming(pane.id, res.resumed);
           resumeTimer = setTimeout(() => useStore.getState().setResuming(pane.id, null), RESUME_CHIP_MS);
@@ -467,10 +506,12 @@ export function TerminalPane({ pane, sessionId }: { pane: Pane; sessionId: strin
         void refresh();
       })
       .catch((e: unknown) => {
+        if (elevate) useStore.getState().clearElevateOnce(pane.id);
         if (disposed) return;
         const msg = typeof e === 'string' ? e : '셸을 시작할 수 없습니다';
         term.write(`\r\n\x1b[31m${msg}\x1b[0m\r\n`);
         restoreDone = true;
+        if (elevated) setBlocked('failed');
       });
 
     // 패널 크기가 바뀌면 ConPTY 에도 알려야 프롬프트 폭이 따라온다.
@@ -503,7 +544,12 @@ export function TerminalPane({ pane, sessionId }: { pane: Pane; sessionId: strin
     // 셸이 끝나면 화면에 남겨 알린다 (창은 그대로 두어 스크롤백을 읽을 수 있게).
     const exitPromise = listen<PtyExitEvent>('pty://exit', (event) => {
       if (disposed || event.payload.paneId !== pane.id) return;
-      term.write(`\r\n\x1b[90m[프로세스 종료 · 코드 ${event.payload.code}]\x1b[0m\r\n`);
+      if (event.payload.reason === 'elevationCancelled') {
+        term.write('\r\n\x1b[33m[관리자 권한 확인이 취소되었습니다]\x1b[0m\r\n');
+        setBlocked('cancelled');
+      } else {
+        term.write(`\r\n\x1b[90m[프로세스 종료 · 코드 ${event.payload.code}]\x1b[0m\r\n`);
+      }
       // 셸이 없어졌으면 그 셸이 알려 준 제목도 더 이상 참이 아니다.
       useStore.getState().clearLiveTitle(pane.id);
       void refresh();
@@ -582,6 +628,28 @@ export function TerminalPane({ pane, sessionId }: { pane: Pane; sessionId: strin
       */}
       <div className="term-host" ref={hostRef} />
       {terminal && <TerminalScrollbar term={terminal} ai={pane.ai} />}
+      {blocked && (
+        <div className="term-held" role="group" aria-label="관리자 터미널 다시 열기">
+          <div className="term-held__title">🛡 {BLOCKED_TEXT[blocked].title}</div>
+          <div className="term-held__hint">{BLOCKED_TEXT[blocked].hint}</div>
+          <div className="term-held__actions">
+            <button
+              className="primary-btn"
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={() => void reopenTerminal(pane.id, true)}
+            >
+              🛡 관리자로 다시 열기
+            </button>
+            <button
+              className="ghost-btn term-held__user"
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={() => void reopenTerminal(pane.id, false)}
+            >
+              사용자 모드로 열기
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

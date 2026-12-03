@@ -4,7 +4,7 @@
 //! 병합에 **점유 규칙**(프로그램이 열린 창은 최대 하나)을 추가했다.
 //! 프론트엔드는 이 계산을 재현하지 않고 결과만 렌더한다.
 
-use crate::model::{Grid, Pane, PaneKind, Session};
+use crate::model::{Grid, Launch, Pane, PaneKind, Session};
 use serde::{Deserialize, Serialize};
 
 pub const MAX_COLS: u32 = 8;
@@ -427,7 +427,22 @@ pub fn open_terminal(
     pane_id: &str,
     cwd: Option<&str>,
 ) -> Result<(), LayoutError> {
-    let title = format!("{} · 새 터미널", s.shell.label());
+    let launch = s.default_launch();
+    open_terminal_with(s, pane_id, cwd, &launch)
+}
+
+/// [`open_terminal`] 과 같되, 어떤 셸을 어떤 권한으로 띄울지(`launch`)를 고른 것.
+///
+/// 고른 값은 창에 적어 둔다(`pane.launch`) — 세션 기본값을 나중에 바꿔도 이 창은 연 그대로
+/// 되살아나고, 같은 세션 안에서 관리자 창과 사용자 창이 섞일 수 있다.
+pub fn open_terminal_with(
+    s: &mut Session,
+    pane_id: &str,
+    cwd: Option<&str>,
+    launch: &Launch,
+) -> Result<(), LayoutError> {
+    let launch = launch.clone().normalized();
+    let title = terminal_title(&launch);
     let inherited = cwd
         .map(str::trim)
         .filter(|c| !c.is_empty())
@@ -446,11 +461,21 @@ pub fn open_terminal(
     // 물려받은 폴더가 없으면 남의 폴더에서 뜨지 않는다. AI 자동 실행도 마찬가지.
     pane.cwd = inherited;
     pane.ai = None;
+    pane.launch = Some(launch);
     // 물려받기는 한 번뿐이다 — 이제 이 창은 자기 셸이 알려 주는 폴더를 따른다.
     pane.split_from = None;
     // 터미널은 빈 블럭에만 열리므로 전체화면인 창일 수 없다 — 가려지지 않게 창 모드로.
     s.full_pane_id = None;
     Ok(())
+}
+
+/// 새 터미널 창의 이름 (`pwsh · 새 터미널`, `Ubuntu · 관리자 터미널`).
+pub fn terminal_title(launch: &Launch) -> String {
+    if launch.elevated {
+        format!("{} · 관리자 터미널", launch.label())
+    } else {
+        format!("{} · 새 터미널", launch.label())
+    }
 }
 
 /// 갓 만든 세션을 "터미널 하나가 세션을 가득 채운" 모습으로 세운다.

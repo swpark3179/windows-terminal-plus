@@ -9,13 +9,16 @@ import {
 } from '@tauri-apps/plugin-clipboard-manager';
 import type {
   Boot,
+  Defaults,
   FileEntry,
   ImageDoc,
   TrackAxis,
   MdMode,
   MergeResult,
   MergeVerdict,
+  Launch,
   NewFileKind,
+  Probed,
   Revealed,
   SaveResult,
   SessionPatch,
@@ -30,10 +33,18 @@ export const flushSnapshot = () => invoke<number>('snapshot_flush');
 export const resetSnapshot = () => invoke<Snapshot>('snapshot_reset');
 /** 세션 탭을 따로 한 줄로 펼칠지, 타이틀바 안에 둘지 (Ctrl+B). 스냅샷에 남는다. */
 export const setTabsOpen = (open: boolean) => invoke<number>('set_tabs_open', { open });
+/** 설치된 터미널과 관리자 창 도구를 다시 훑는다 (설정의 `다시 찾기`). */
+export const refreshProfiles = () => invoke<Probed>('profiles_refresh');
+/** 앱 전체 기본값 — 새 세션의 터미널 종류 · 권한, 관리자 창 도구, 위험 안내 확인. */
+export const updateDefaults = (defaults: Defaults) => invoke<Snapshot>('defaults_update', { defaults });
 
 // ── 세션 ────────────────────────────────────────────────
-/** 만들기 창에서 받은 이름으로 세션을 만든다. 비워 두면 Rust 가 `새 세션 N` 으로 짓는다. */
-export const createSession = (name?: string) => invoke<Snapshot>('session_create', { name });
+/**
+ * 만들기 창에서 받은 이름으로 세션을 만든다. 비워 두면 Rust 가 `새 세션 N` 으로 짓는다.
+ * `launch` 는 그 세션의 기본 터미널이 되고 첫 터미널도 그것으로 뜬다. 없으면 앱 기본값.
+ */
+export const createSession = (name?: string, launch?: Launch) =>
+  invoke<Snapshot>('session_create', { name, launch });
 export const duplicateSession = (sessionId: string) =>
   invoke<Snapshot>('session_duplicate', { sessionId });
 export const deleteSession = (sessionId: string) => invoke<Snapshot>('session_delete', { sessionId });
@@ -70,17 +81,17 @@ export const closePane = (sessionId: string, paneId: string) =>
   invoke<Snapshot>('pane_close', { sessionId, paneId });
 
 /**
- * 빈 블럭에 터미널을 연다.
- *
- * `inherit` 은 나눠 준 터미널의 폴더를 물려받겠다는 요청이다 — 그 터미널이 아직 그 폴더에
- * 서 있는지는 Rust 가 셸의 실시간 값으로 다시 확인하고, 옮겼으면 세션 폴더에서 띄운다.
- */
-/**
  * 빈 블럭을 터미널로. 터미널을 나눠 생긴 블럭이면 어느 폴더에서 뜰지는 Rust 가 정한다
  * (나눠 준 터미널의 지금 폴더 — `commands::layout::pane_open_terminal`).
+ *
+ * `launch` 를 주지 않으면 Rust 가 고른다 — 나눠 준 터미널의 셸, 아니면 세션 기본값.
  */
-export const openTerminalPane = (sessionId: string, paneId: string) =>
-  invoke<Snapshot>('pane_open_terminal', { sessionId, paneId });
+export const openTerminalPane = (sessionId: string, paneId: string, launch?: Launch) =>
+  invoke<Snapshot>('pane_open_terminal', { sessionId, paneId, launch });
+
+/** 아직 셸이 돌지 않는 터미널 창의 셸 · 권한을 바꾼다 (관리자 창을 사용자 모드로 열기). */
+export const setPaneLaunch = (sessionId: string, paneId: string, launch: Launch) =>
+  invoke<Snapshot>('pane_set_launch', { sessionId, paneId, launch });
 
 export const setPaneZoom = (sessionId: string, paneId: string, zoom: number) =>
   invoke<Snapshot>('pane_set_zoom', { sessionId, paneId, zoom });
@@ -108,6 +119,9 @@ export const setSessionHeadersHidden = (sessionId: string, hidden: boolean) =>
  * 터미널 화면을 연다 — 이미 돌고 있는 셸이면 다시 붙고, 없으면 새로 띄운다.
  * `onData` 채널로 raw 바이트가 흘러온다.
  * xterm 이 이미 살아 있을 때만 불러야 한다 — ConPTY 가 시작 직후 커서 위치를 묻는다.
+ *
+ * `elevate` 는 "사용자가 이번 실행에서 이 관리자 창을 직접 열었다" 는 뜻이다. 아니면 Rust 가 관리자
+ * 셸을 띄우지 않고 `held` 로 답한다 — 앱을 다시 켤 때 UAC 창이 한꺼번에 뜨지 않게.
  */
 export const openPty = (
   sessionId: string,
@@ -115,7 +129,8 @@ export const openPty = (
   cols: number,
   rows: number,
   onData: Channel<ArrayBuffer>,
-) => invoke<SpawnResult>('pty_open', { sessionId, paneId, cols, rows, onData });
+  elevate = false,
+) => invoke<SpawnResult>('pty_open', { sessionId, paneId, cols, rows, onData, elevate });
 
 /** xterm 이 사라질 때 출력 채널만 뗀다. 셸은 계속 돈다. */
 export const detachPty = (paneId: string) => invoke<void>('pty_detach', { paneId });

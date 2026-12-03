@@ -2,6 +2,8 @@
 
 mod aiscan;
 mod commands;
+mod elevation;
+mod profiles;
 mod shellinit;
 mod state;
 
@@ -39,6 +41,8 @@ pub fn run() {
             commands::snapshot_flush,
             commands::snapshot_reset,
             commands::set_tabs_open,
+            commands::profiles_refresh,
+            commands::defaults_update,
             commands::session::session_create,
             commands::session::session_duplicate,
             commands::session::session_delete,
@@ -53,6 +57,7 @@ pub fn run() {
             commands::layout::layout_reset_weights,
             commands::layout::pane_close,
             commands::layout::pane_open_terminal,
+            commands::layout::pane_set_launch,
             commands::layout::pane_set_zoom,
             commands::layout::pane_set_full,
             commands::layout::pane_set_md_mode,
