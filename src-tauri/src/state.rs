@@ -10,6 +10,9 @@ use rterm_pty::PtyHandle;
 use rterm_term::TermCore;
 use tauri::ipc::{Channel, Response};
 
+use crate::elevation::ElevationInfo;
+use crate::profiles::ProfileInfo;
+
 /// PTY 출력이 흘러가는 웹뷰 채널. 세션을 오가며 xterm 이 새로 만들어질 때마다 갈아 끼운다.
 /// 읽기 스레드는 이 자리를 매번 들여다보므로 PTY 를 다시 띄우지 않고도 화면만 다시 붙일 수 있다.
 pub type DataSink = Arc<Mutex<Option<Channel<Response>>>>;
@@ -50,6 +53,10 @@ pub struct AppState {
     pub terminals: Mutex<HashMap<String, TerminalSlot>>,
     pub config_dir: PathBuf,
     pub home: String,
+    /// 이 PC 에 깔린 터미널 — 앱이 뜰 때 한 번 훑고, 설정의 `다시 찾기` 로만 다시 훑는다.
+    pub profiles: Mutex<Vec<ProfileInfo>>,
+    /// 관리자 창을 띄울 수단 — 같은 때 훑는다.
+    pub elevation: Mutex<ElevationInfo>,
 }
 
 impl AppState {
@@ -61,7 +68,15 @@ impl AppState {
             terminals: Mutex::new(HashMap::new()),
             config_dir,
             home,
+            profiles: Mutex::new(crate::profiles::detect()),
+            elevation: Mutex::new(crate::elevation::detect()),
         }
+    }
+
+    /// 설치된 터미널과 관리자 창 수단을 다시 훑는다 (설정의 `다시 찾기`).
+    pub fn rescan(&self) {
+        *self.profiles.lock() = crate::profiles::detect();
+        *self.elevation.lock() = crate::elevation::detect();
     }
 
     pub fn snapshot_path(&self) -> PathBuf {

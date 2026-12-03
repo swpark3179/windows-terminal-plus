@@ -4,7 +4,67 @@
  */
 
 export type PaneKind = 'empty' | 'term' | 'md' | 'text' | 'image';
-export type Shell = 'pwsh' | 'cmd' | 'wsl' | 'ssh';
+/** 터미널 종류. `powershell` 은 Windows PowerShell 5.1, `gitbash` 는 Git for Windows 의 bash. */
+export type Shell = 'pwsh' | 'powershell' | 'cmd' | 'wsl' | 'gitbash' | 'ssh';
+
+/**
+ * 터미널 하나를 **무엇으로, 어떤 권한으로** 띄울지 (Rust `Launch`).
+ *
+ * 새 세션 · 빈 블럭의 "터미널 열기" · 세션 설정 · 앱 기본값이 모두 이 모양을 주고받는다.
+ */
+export interface Launch {
+  shell: Shell;
+  /** WSL 배포판. 없으면 기본 배포판. WSL 이 아니면 늘 없다. */
+  distro?: string | null;
+  /** 관리자 권한으로 띄우는가. */
+  elevated?: boolean;
+}
+
+/** 이 PC 에 깔린 터미널 하나 (Rust `profiles::ProfileInfo`). 목록 순서는 Rust 가 정한다. */
+export interface ProfileInfo {
+  id: string;
+  /** 권한은 비어 있다 — 권한은 고를 때 붙인다. */
+  launch: Launch;
+  /** 목록에 보일 이름 — `PowerShell 7`, `Ubuntu-22.04 (WSL)` … */
+  label: string;
+  /** 띄울 실행 파일. 툴팁에 보인다. */
+  program: string;
+  /** WSL 의 기본 배포판인가. */
+  defaultDistro?: boolean;
+}
+
+/** 관리자 창을 띄울 도구 설정. `auto` 는 윈도우 sudo(인라인) → gsudo 순. */
+export type ElevationBackend = 'auto' | 'sudo' | 'gsudo';
+export type ElevationTool = 'sudo' | 'gsudo';
+/** 윈도우 내장 sudo 의 상태 — 이 창 안에 띄울 수 있는 것은 `inline` 뿐이다. */
+export type SudoMode = 'missing' | 'disabled' | 'newWindow' | 'disableInput' | 'inline';
+
+/** 도구 설정 하나로 관리자 창을 띄울 수 있는가. 판정은 Rust 가 하고 화면은 그린다. */
+export interface ElevationAvailability {
+  ok: boolean;
+  /** 쓸 도구. 앱이 이미 관리자라 감쌀 필요가 없으면 없다. */
+  tool?: ElevationTool | null;
+  /** 쓸 수 없는 까닭과 고치는 법. */
+  reason?: string | null;
+}
+
+/** 지금 PC 에서 관리자 창을 어떻게 띄울 수 있는지 (Rust `elevation::ElevationView`). */
+export interface ElevationInfo {
+  /** 앱 자체가 관리자로 돌고 있다 — 모든 창이 이미 관리자다. */
+  appElevated: boolean;
+  sudoMode: SudoMode;
+  sudoPath?: string | null;
+  gsudoPath?: string | null;
+  backends: Record<ElevationBackend, ElevationAvailability>;
+}
+
+/** 앱 전체 기본값 (Rust `Defaults`). 새 세션이 이 값으로 시작한다. */
+export interface Defaults {
+  launch: Launch;
+  elevationBackend: ElevationBackend;
+  /** 관리자 창의 위험 안내를 읽고 확인했는가. */
+  elevationAck: boolean;
+}
 export type MdMode = 'view' | 'edit';
 
 /** 빈 블럭에서 새로 만들 수 있는 파일 종류. */
@@ -63,6 +123,8 @@ export interface Pane {
   cwd?: string | null;
   /** 스냅샷을 찍을 때 이 창에서 돌고 있던 AI CLI. */
   ai?: AiKind | null;
+  /** 터미널: 이 창을 어떤 셸 · 권한으로 열었는가. 옛 스냅샷에는 없다 — 세션 셸을 사용자 권한으로. */
+  launch?: Launch | null;
   /** 빈 블럭: 터미널을 나눠 생겼다면 나눠 준 창. 무엇인가 열리면 지워진다. */
   splitFrom?: SplitOrigin | null;
   path?: string | null;
@@ -81,7 +143,12 @@ export interface Session {
   id: string;
   name: string;
   cwd: string;
+  /** 이 세션에서 "터미널 열기" 를 누르면 뜨는 셸 (세션 기본값). */
   shell: Shell;
+  /** `wsl` 셸일 때의 배포판. */
+  distro?: string | null;
+  /** 이 세션의 "터미널 열기" 를 관리자 권한으로 띄우는가. */
+  elevated?: boolean;
   start: string;
   sshHost: string;
   color: number;
@@ -102,6 +169,8 @@ export interface Snapshot {
    */
   tabsOpen: boolean;
   savedAtEpoch?: number | null;
+  /** 앱 전체 기본값. Rust 는 늘 보내지만 옛 모양의 테스트 데이터에는 없을 수 있다. */
+  defaults?: Defaults;
 }
 
 export interface Boot {
@@ -109,6 +178,15 @@ export interface Boot {
   restored: boolean;
   home: string;
   snapshotPath: string;
+  /** 이 PC 에 깔린 터미널. */
+  profiles: ProfileInfo[];
+  elevation: ElevationInfo;
+}
+
+/** 다시 훑은 결과 (`profiles_refresh`). */
+export interface Probed {
+  profiles: ProfileInfo[];
+  elevation: ElevationInfo;
 }
 
 /** 병합 판정. 드래그 중에도 이 값으로 오버레이 색을 정한다. */
@@ -144,6 +222,11 @@ export interface SpawnResult {
   attached: boolean;
   /** 끄기 전에 돌던 AI 를 대신 다시 띄우는 중이면 그 종류. */
   resumed?: AiKind | null;
+  /**
+   * 관리자 창이라 **띄우지 않고** 기다리는 중 — 화면이 "관리자로 다시 열기" 를 보여 준다.
+   * 앱을 다시 켤 때 UAC 창이 한꺼번에 뜨지 않게 한다.
+   */
+  held?: boolean;
 }
 
 export interface FileEntry {
@@ -191,6 +274,8 @@ export interface SplitOrigin {
   paneId: string;
   /** 나눌 때 그 터미널이 서 있던 폴더 — 그 터미널이 그새 닫혔을 때의 예비값. */
   cwd?: string | null;
+  /** 나눌 때 그 터미널의 셸(권한은 뺀 것). 여기에 여는 터미널이 이 셸을 따른다. */
+  launch?: Launch | null;
 }
 
 /**
@@ -213,11 +298,15 @@ export interface SessionPatch {
   start?: string;
   sshHost?: string;
   env?: EnvVar[];
+  /** 세션 기본값 — 셸 · WSL 배포판 · 관리자. `shell` 과 함께 오면 이쪽이 이긴다. */
+  launch?: Launch;
 }
 
 export interface PtyExitEvent {
   paneId: string;
   code: number;
+  /** 끝난 까닭을 Rust 가 알 때 — 관리자 권한 확인(UAC)을 취소했다. */
+  reason?: 'elevationCancelled';
 }
 
 /** 셸이 알려 준 작업 폴더가 바뀌었다 (`pty://cwd`). 폴더를 읽어 내는 규칙은 Rust 에만 있다. */
@@ -237,10 +326,13 @@ export type NavDir = 'left' | 'right' | 'up' | 'down';
 /** 세션 탭 색상 dot — 디자인의 `DOT` 상수. */
 export const DOT_COLORS = ['#c96442', '#7a5cc0', '#c9a03f', '#5a8f52', '#3f7fa8'];
 
+/** 감지 목록에 없는 셸을 보여 줄 때의 이름. 감지된 것은 `ProfileInfo.label` 을 쓴다. */
 export const SHELL_LABELS: Record<Shell, string> = {
-  pwsh: 'PowerShell 7 · pwsh',
-  cmd: '명령 프롬프트 · cmd',
-  wsl: 'WSL · Ubuntu',
+  pwsh: 'PowerShell 7',
+  powershell: 'Windows PowerShell',
+  cmd: '명령 프롬프트',
+  wsl: 'WSL',
+  gitbash: 'Git Bash',
   ssh: 'SSH 원격',
 };
 

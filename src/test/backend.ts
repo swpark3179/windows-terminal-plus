@@ -6,7 +6,15 @@
  * 성공하면 레이아웃이 갈아 끼워지는지 — 이라서 판정은 시나리오별로 미리 정해 둔다.
  */
 
-import type { MergeVerdict, Pane, Session, Snapshot } from '../state/types';
+import type {
+  ElevationInfo,
+  Launch,
+  MergeVerdict,
+  Pane,
+  ProfileInfo,
+  Session,
+  Snapshot,
+} from '../state/types';
 
 export const TERM_PANE = 'p-term';
 export const EMPTY_PANE = 'p-empty';
@@ -18,6 +26,58 @@ export const NEW_FILE_PANE = 'p-new-file';
 export const SPLIT_PANE = 'p-split';
 /** 그 터미널이 서 있는 폴더 — 나눈 자리가 물려받을 값. */
 export const TERM_CWD = 'C:/work/rterm/src';
+
+/** 이 PC 에서 찾은 터미널 — Rust `profiles::build` 의 순서와 이름. */
+export function makeProfiles(): ProfileInfo[] {
+  return [
+    { id: 'pwsh', launch: { shell: 'pwsh' }, label: 'PowerShell 7', program: 'C:/Program Files/PowerShell/7/pwsh.exe' },
+    { id: 'powershell', launch: { shell: 'powershell' }, label: 'Windows PowerShell', program: 'powershell.exe' },
+    { id: 'cmd', launch: { shell: 'cmd' }, label: '명령 프롬프트', program: 'C:/Windows/System32/cmd.exe' },
+    {
+      id: 'wsl:Ubuntu',
+      launch: { shell: 'wsl', distro: 'Ubuntu' },
+      label: 'Ubuntu · WSL',
+      program: 'wsl.exe',
+      defaultDistro: true,
+    },
+    { id: 'wsl:Debian', launch: { shell: 'wsl', distro: 'Debian' }, label: 'Debian · WSL', program: 'wsl.exe' },
+    { id: 'bash', launch: { shell: 'gitbash' }, label: 'Git Bash', program: 'C:/Program Files/Git/bin/bash.exe' },
+    { id: 'ssh', launch: { shell: 'ssh' }, label: 'SSH 원격', program: 'ssh' },
+  ];
+}
+
+/** 관리자 창 도구 — 기본은 gsudo 만 있는 PC. `ok: false` 로 바꿔 "도구 없음" 을 흉내 낸다. */
+export function makeElevation(ok = true): ElevationInfo {
+  const gsudo = ok
+    ? { ok: true, tool: 'gsudo' as const, reason: null }
+    : { ok: false, tool: null, reason: 'gsudo 가 없습니다 — gsudo 를 설치하세요 (winget install gerardog.gsudo)' };
+  return {
+    appElevated: false,
+    sudoMode: 'newWindow',
+    sudoPath: 'C:/Windows/System32/sudo.exe',
+    gsudoPath: ok ? 'C:/Program Files/gsudo/Current/gsudo.exe' : null,
+    backends: {
+      auto: ok ? gsudo : { ok: false, tool: null, reason: '관리자 창을 띄울 도구가 없습니다' },
+      sudo: { ok: false, tool: null, reason: "윈도우 sudo 가 '새 창' 모드라 이 창 안에 띄울 수 없습니다" },
+      gsudo,
+    },
+  };
+}
+
+const SHORT: Record<Launch['shell'], string> = {
+  pwsh: 'pwsh',
+  powershell: 'powershell',
+  cmd: 'cmd',
+  wsl: 'wsl',
+  gitbash: 'bash',
+  ssh: 'ssh',
+};
+
+/** Rust `layout::terminal_title` 과 같은 제목. */
+export function terminalTitle(l: Launch): string {
+  const label = l.shell === 'wsl' && l.distro ? l.distro : SHORT[l.shell];
+  return `${label} · ${l.elevated ? '관리자 터미널' : '새 터미널'}`;
+}
 
 function pane(id: string, over: Partial<Pane>): Pane {
   return {
@@ -41,6 +101,8 @@ export function makeSnapshot(): Snapshot {
     name: 'rterm · main',
     cwd: 'C:/work/rterm',
     shell: 'pwsh',
+    distro: null,
+    elevated: false,
     start: '',
     sshHost: '',
     color: 0,
@@ -57,6 +119,7 @@ export function makeSnapshot(): Snapshot {
     activeId: session.id,
     tabsOpen: true,
     savedAtEpoch: 1_700_000_000,
+    defaults: { launch: { shell: 'pwsh' }, elevationBackend: 'auto', elevationAck: false },
   };
 }
 
@@ -103,8 +166,12 @@ export function withSplitTerminal(): Snapshot {
       c: 1,
       cwd: TERM_CWD,
     }),
-    // Rust 는 터미널을 나눠 생긴 블럭에 어디서 나왔는지를 적어 둔다.
-    pane(SPLIT_PANE, { r: 2, c: 1, splitFrom: { paneId: TERM_PANE, cwd: TERM_CWD } }),
+    // Rust 는 터미널을 나눠 생긴 블럭에 어디서 나왔는지를 적어 둔다 (셸은 권한을 뺀 것).
+    pane(SPLIT_PANE, {
+      r: 2,
+      c: 1,
+      splitFrom: { paneId: TERM_PANE, cwd: TERM_CWD, launch: { shell: 'pwsh' } },
+    }),
     pane(EMPTY_PANE, { r: 1, c: 2, rs: 2 }),
   ];
   return snap;
@@ -210,6 +277,8 @@ export interface Backend {
   /** `pty_open` 이 돌려줄 것 — 복원·재연결을 흉내 낼 때 바꾼다. */
   spawn: { restored: string; banner: string; attached: boolean; resumed?: 'claude' | 'codex' | null };
   snapshot: Snapshot;
+  profiles: ProfileInfo[];
+  elevation: ElevationInfo;
 }
 
 const argLog = new Map<string, Record<string, unknown>>();
@@ -227,6 +296,8 @@ export const backend: Backend = {
   createFileError: null,
   spawn: { restored: '', banner: '', attached: false },
   snapshot: makeSnapshot(),
+  profiles: makeProfiles(),
+  elevation: makeElevation(),
 };
 
 export function resetBackend() {
@@ -245,6 +316,28 @@ export function resetBackend() {
   backend.mergeError = '프로그램이 열린 창은 하나만 병합할 수 있습니다';
   backend.createFileError = null;
   backend.spawn = { restored: '', banner: '', attached: false };
+  backend.profiles = makeProfiles();
+  backend.elevation = makeElevation();
+}
+
+/** Rust `Launch::normalized`. */
+function normalized(l: Launch): Launch {
+  const out: Launch = { shell: l.shell };
+  if (l.shell === 'wsl' && l.distro?.trim()) out.distro = l.distro.trim();
+  if (l.shell !== 'ssh' && l.elevated) out.elevated = true;
+  return out;
+}
+
+/** Rust `default_launch_for` — 나눠 준 터미널의 셸, 권한은 세션 기본값. */
+function defaultLaunchOf(s: Session, paneId: string | undefined): Launch {
+  const fallback = normalized({ shell: s.shell, distro: s.distro, elevated: s.elevated });
+  const inherited = s.panes.find((p) => p.id === paneId)?.splitFrom?.launch;
+  return inherited ? normalized({ ...inherited, elevated: fallback.elevated }) : fallback;
+}
+
+function withSessionLaunch(s: Session, launch: Launch): Session {
+  const l = normalized(launch);
+  return { ...s, shell: l.shell, distro: l.distro ?? null, elevated: !!l.elevated };
 }
 
 export async function fakeInvoke(cmd: string, args?: unknown): Promise<unknown> {
@@ -260,7 +353,21 @@ export async function fakeInvoke(cmd: string, args?: unknown): Promise<unknown> 
         restored: false,
         home: 'C:/Users/tester',
         snapshotPath: 'C:/Users/tester/AppData/Roaming/rterm/sessions/snapshot.json',
+        profiles: backend.profiles,
+        elevation: backend.elevation,
       };
+    case 'profiles_refresh':
+      return { profiles: backend.profiles, elevation: backend.elevation };
+    case 'defaults_update': {
+      const d = (args as { defaults: NonNullable<Snapshot['defaults']> }).defaults;
+      backend.snapshot = { ...backend.snapshot, defaults: { ...d, launch: normalized(d.launch) } };
+      return backend.snapshot;
+    }
+    case 'pane_set_launch': {
+      const a = args as { paneId: string; launch: Launch };
+      const launch = normalized(a.launch);
+      return patchPane(a.paneId, { launch, title: terminalTitle(launch) });
+    }
     case 'layout_merge_check':
       return backend.verdict;
     case 'layout_merge':
@@ -292,8 +399,9 @@ export async function fakeInvoke(cmd: string, args?: unknown): Promise<unknown> 
     case 'pane_open_terminal': {
       // 물려받기는 Rust 가 나눠 준 터미널의 지금 폴더로 정한다. 여기서는 스냅샷에 적힌 그 터미널의
       // 폴더를 그대로 쓴다 (셸의 실시간 값은 Rust 테스트가 지킨다).
-      const a = args as { paneId?: string } | undefined;
+      const a = args as { paneId?: string; launch?: Launch | null } | undefined;
       const sessions = backend.snapshot.sessions.map((s) => {
+        const launch = normalized(a?.launch ?? defaultLaunchOf(s, a?.paneId));
         const inherited = (id: string | undefined) => {
           const origin = s.panes.find((p) => p.id === id)?.splitFrom;
           if (!origin) return null;
@@ -305,7 +413,15 @@ export async function fakeInvoke(cmd: string, args?: unknown): Promise<unknown> 
           ...s,
           panes: s.panes.map((p) =>
             p.id === a?.paneId
-              ? { ...p, kind: 'term' as const, title: 'pwsh · 새 터미널', alive: true, cwd, splitFrom: null }
+              ? {
+                  ...p,
+                  kind: 'term' as const,
+                  title: terminalTitle(launch),
+                  alive: true,
+                  cwd,
+                  launch,
+                  splitFrom: null,
+                }
               : p,
           ),
         };
@@ -313,10 +429,23 @@ export async function fakeInvoke(cmd: string, args?: unknown): Promise<unknown> 
       backend.snapshot = { ...backend.snapshot, sessions };
       return backend.snapshot;
     }
-    case 'session_create':
+    case 'session_create': {
       // Rust 가 새 세션을 "터미널 하나 · 세션 전체화면" 으로 세워 돌려준다. 탭 자리(따로 한 줄 · 타이틀바)는 그대로다.
-      backend.snapshot = { ...withNewSession(), tabsOpen: backend.snapshot.tabsOpen };
+      // 고른 터미널(없으면 앱 기본값)이 그 세션의 기본값이고 첫 터미널이다.
+      const given = (args as { launch?: Launch | null } | undefined)?.launch;
+      const launch = normalized(given ?? backend.snapshot.defaults?.launch ?? { shell: 'pwsh' });
+      const next = { ...withNewSession(), tabsOpen: backend.snapshot.tabsOpen, defaults: backend.snapshot.defaults };
+      next.sessions = next.sessions.map((s) =>
+        s.id === NEW_SESSION
+          ? {
+              ...withSessionLaunch(s, launch),
+              panes: s.panes.map((p) => ({ ...p, launch, title: terminalTitle(launch) })),
+            }
+          : s,
+      );
+      backend.snapshot = next;
       return backend.snapshot;
+    }
     case 'set_tabs_open':
       backend.snapshot = { ...backend.snapshot, tabsOpen: (args as { open: boolean }).open };
       return 0;
@@ -326,8 +455,15 @@ export async function fakeInvoke(cmd: string, args?: unknown): Promise<unknown> 
       backend.snapshot = withCreatedFile(args as { name?: string } | undefined);
       return backend.snapshot;
     }
-    case 'pty_open':
+    case 'pty_open': {
+      // 관리자 창은 사용자가 방금 연 것(`elevate`)이 아니면 띄우지 않는다 — Rust `should_hold`.
+      const a = args as { paneId: string; elevate?: boolean };
+      const pane = backend.snapshot.sessions.flatMap((s) => s.panes).find((p) => p.id === a.paneId);
+      if (pane?.launch?.elevated && !a.elevate && !backend.elevation.appElevated) {
+        return { restored: '', banner: '\r\n[관리자 터미널 · 버튼을 눌러 다시 여세요]\r\n', attached: false, held: true };
+      }
       return { ...backend.spawn };
+    }
     case 'pane_reveal_cwd':
       // 어느 폴더를 여는지는 Rust 가 정한다 — 여기서는 셸이 알려 준 폴더를 열었다고 답한다.
       return { path: TERM_CWD, source: 'live' };
@@ -355,10 +491,13 @@ export async function fakeInvoke(cmd: string, args?: unknown): Promise<unknown> 
       return backend.snapshot;
     }
     case 'session_update': {
-      const a = args as { sessionId: string; patch: Partial<Session> };
-      const sessions = backend.snapshot.sessions.map((s) =>
-        s.id === a.sessionId ? { ...s, ...a.patch } : s,
-      );
+      const a = args as { sessionId: string; patch: Partial<Session> & { launch?: Launch } };
+      const { launch, ...rest } = a.patch;
+      const sessions = backend.snapshot.sessions.map((s) => {
+        if (s.id !== a.sessionId) return s;
+        const next = { ...s, ...rest };
+        return launch ? withSessionLaunch(next, launch) : next;
+      });
       backend.snapshot = { ...backend.snapshot, sessions };
       return backend.snapshot;
     }

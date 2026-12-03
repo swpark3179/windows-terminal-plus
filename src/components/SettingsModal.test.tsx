@@ -67,6 +67,7 @@ describe('저장 · 닫기', () => {
         name: '배포 · stg',
         cwd: 'C:/work/rterm',
         shell: 'pwsh',
+        launch: { shell: 'pwsh', distro: null, elevated: false },
         start: 'cargo watch -x check',
         sshHost: '',
         env: [],

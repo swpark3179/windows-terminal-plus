@@ -1,6 +1,6 @@
 //! 세션 만들기 · 복제 · 삭제 · 설정 변경.
 
-use rterm_core::{layout, EnvVar, Session, Shell, Snapshot};
+use rterm_core::{layout, EnvVar, Launch, Session, Shell, Snapshot};
 use serde::Deserialize;
 use tauri::State;
 
@@ -17,15 +17,24 @@ pub struct SessionPatch {
     pub start: Option<String>,
     pub ssh_host: Option<String>,
     pub env: Option<Vec<EnvVar>>,
+    /// 세션 기본값 — 셸 · WSL 배포판 · 관리자. `shell` 과 함께 오면 이쪽이 이긴다.
+    pub launch: Option<Launch>,
 }
 
 /// 세션을 만든다.
 ///
 /// `name` 은 만들기 창에서 받은 이름이다. 비어 있거나 오지 않았으면 `새 세션 N` 으로 짓는다 —
 /// 이름을 묻지 않는 길(첫 실행의 씨앗 세션 등)에서도 이름이 비지 않게.
+///
+/// `launch` 는 만들기 창에서 고른 터미널 종류 · 권한이다. 그 세션의 기본값이 되고 첫 터미널도
+/// 그것으로 뜬다. 오지 않았으면 앱 기본값.
 #[tauri::command]
-pub fn session_create(state: State<'_, AppState>, name: Option<String>) -> Snapshot {
-    let (name, cwd, color) = {
+pub fn session_create(
+    state: State<'_, AppState>,
+    name: Option<String>,
+    launch: Option<Launch>,
+) -> Snapshot {
+    let (name, cwd, color, launch) = {
         let snap = state.snapshot.lock();
         let n = snap.sessions.len();
         let given = name.map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
@@ -33,9 +42,11 @@ pub fn session_create(state: State<'_, AppState>, name: Option<String>) -> Snaps
             given.unwrap_or_else(|| format!("새 세션 {}", n + 1)),
             state.home.clone(),
             n,
+            launch.unwrap_or_else(|| snap.defaults.launch.clone()),
         )
     };
     let mut session = Session::new(name, cwd, color);
+    session.set_default_launch(launch);
     // 새 세션은 곧바로 쓸 수 있어야 한다 — 터미널 하나를 세션 전체화면으로 띄운 채 시작한다.
     layout::start_full_terminal(&mut session);
     let id = session.id.clone();
@@ -138,6 +149,9 @@ pub fn session_update(
         }
         if let Some(v) = patch.env {
             s.env = v;
+        }
+        if let Some(v) = patch.launch {
+            s.set_default_launch(v);
         }
         Ok(())
     })

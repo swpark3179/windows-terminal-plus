@@ -5,6 +5,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { CommandPalette } from './components/CommandPalette';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { ContextMenu } from './components/ContextMenu';
+import { TerminalMenu } from './components/TerminalPicker';
 import { EditToolbar } from './components/EditToolbar';
 import { FilePicker } from './components/FilePicker';
 import { NewFileDialog } from './components/NewFileDialog';
@@ -294,6 +295,7 @@ export function App() {
       <SessionList />
       <ShortcutHelp />
       <ContextMenu />
+      <TerminalMenu />
       <CommandPalette />
       <FilePicker />
       <NewFileDialog />

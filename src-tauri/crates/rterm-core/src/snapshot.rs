@@ -3,7 +3,7 @@
 //! 디자인의 localStorage 스냅샷을 대체한다. 저장 위치는 앱 설정 디렉터리의
 //! `sessions/snapshot.json` 으로, 디자인 설정 모달의 `RTERM_SNAPSHOT` 안내와 일치한다.
 
-use crate::model::Session;
+use crate::model::{Defaults, Session};
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -26,6 +26,9 @@ pub struct Snapshot {
     /// 왼쪽 사이드바 시절)으로 적힌 스냅샷도 그대로 읽는다 — 사이드바를 접어 두었으면 탭은 타이틀바로.
     #[serde(default = "default_true", alias = "sidebarOpen")]
     pub tabs_open: bool,
+    /// 앱 전체 기본값 — 새 세션의 터미널 종류 · 권한, 관리자 창을 띄울 도구.
+    #[serde(default)]
+    pub defaults: Defaults,
     /// 마지막 기록 시각(UNIX 초). 표시 형식은 프론트엔드가 로컬 시간대로 정한다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub saved_at_epoch: Option<u64>,
@@ -50,8 +53,14 @@ fn now_epoch() -> u64 {
 }
 
 impl Snapshot {
-    /// 스냅샷이 없을 때의 초기 상태 — 홈 디렉터리 기준 세션 하나 + 빈 블럭 하나.
+    /// 스냅샷이 없을 때의 초기 상태 — 홈 디렉터리 기준 세션 하나 + 터미널 하나.
     pub fn seed(cwd: &str) -> Self {
+        Self::seed_with(cwd, Defaults::default())
+    }
+
+    /// [`Snapshot::seed`] 와 같되 앱 기본값을 이어받는다 — 스냅샷을 초기화해도 설정은 남는다.
+    /// 첫 세션도 그 기본값의 터미널로 시작한다.
+    pub fn seed_with(cwd: &str, defaults: Defaults) -> Self {
         let name = Path::new(cwd)
             .file_name()
             .and_then(|s| s.to_str())
@@ -59,6 +68,7 @@ impl Snapshot {
             .unwrap_or("rterm")
             .to_string();
         let mut session = Session::new(name, cwd, 0);
+        session.set_default_launch(defaults.launch.clone());
         // 처음 켠 사람에게도 빈 블럭이 아니라 쓸 수 있는 터미널이 보이게 한다.
         crate::layout::start_full_terminal(&mut session);
         Snapshot {
@@ -66,6 +76,7 @@ impl Snapshot {
             active_id: session.id.clone(),
             sessions: vec![session],
             tabs_open: true,
+            defaults,
             saved_at_epoch: None,
             restored: false,
         }
